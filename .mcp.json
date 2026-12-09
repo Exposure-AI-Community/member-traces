@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "engine": {
+      "command": "python3",
+      "args": ["-m", "mt.server"],
+      "env": {
+        "PYTHONPATH": "${CLAUDE_PLUGIN_ROOT}",
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

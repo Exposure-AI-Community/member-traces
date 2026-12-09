@@ -1,0 +1,16 @@
+{
+  "name": "exposure-ai",
+  "owner": {
+    "name": "Exposure AI Community",
+    "url": "https://github.com/Exposure-AI-Community"
+  },
+  "description": "Plugins from the Exposure AI Community",
+  "plugins": [
+    {
+      "name": "member-traces",
+      "source": "./",
+      "description": "Anonymize your own coding-agent transcripts on your machine and donate them; nothing is uploaded without your click.",
+      "category": "privacy"
+    }
+  ]
+}
