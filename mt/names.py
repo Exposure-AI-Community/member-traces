@@ -462,7 +462,8 @@ def name_candidates(text):
     found = []
     analyze = _analyze
     forms = _forms()
-    hits = {t: forms[t] for t in set(_TOKEN_RE.findall(text)).intersection(forms)}
+    # membership tests, not set.intersection(dict): that walks the whole 30k-entry dict on every call
+    hits = {t: forms[t] for t in set(_TOKEN_RE.findall(text)) if t in forms}
     capw = set(_CAPWORD_RE.findall(text))
     for t in capw.difference(forms):
         r = analyze(t)
@@ -470,8 +471,8 @@ def name_candidates(text):
             hits[t] = r
     # Strong capitalised names glued to a following hump or preceded by lowercase (SezginBaba,
     # mySezginHelper): matched as humps.
-    humps = {h for h in capw.union(_HUMP_RE.findall(text)).intersection(forms)
-             if not forms[h][0][2] and forms[h][0][1] == len(h)}
+    humps = {h for h in capw.union(_HUMP_RE.findall(text))
+             if h in forms and not forms[h][0][2] and forms[h][0][1] == len(h)}
     if hits:
         for s, e, tok in _occurrences(text, hits):
             for a, b, ctx in hits[tok]:
