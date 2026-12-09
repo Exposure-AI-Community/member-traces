@@ -62,6 +62,12 @@ class EndToEnd(unittest.TestCase):
             self.assertNotIn(bad, out)
         self.assertIn("Tamam", out)
         self.assertTrue(run(home, "report")["rotate"])
+        # an audit judge that reports a stand-in must not start a chain of replacements
+        import re
+        fake = re.search(r"Tamam, ([^']+)'", out).group(1)
+        b = run(home, "next", "audit", "5")
+        r = run(home, "submit", stdin=json.dumps({"batch_id": b["batch_id"], "found": [{"value": fake, "type": "person"}]}))
+        self.assertFalse(run(home, "status")["needs_apply"], r)
 
 
 if __name__ == "__main__":

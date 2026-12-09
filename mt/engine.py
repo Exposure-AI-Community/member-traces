@@ -554,9 +554,21 @@ def _address_fake(value):
     return name + " " + words[-1] if len(words) > 1 else name
 
 
+def _is_standin(L, value):
+    if L.db.execute("SELECT 1 FROM entity WHERE surrogate=?", (value,)).fetchone():
+        return True
+    fakes = {r[0].casefold() for r in L.db.execute("SELECT surrogate FROM namepart")}
+    parts = [p.casefold() for p in re.split(r"[\s._\-]+", value) if p]
+    return bool(parts) and all(p in fakes for p in parts)
+
+
 def _add_verdict(L, value, typ, match=None, source="judge"):
+    if typ == "person":
+        value = re.sub(r"['’][^\W\d_]{1,15}$", "", value)      # "Elif'in" is the person "Elif"
     if typ != "not_sensitive" and L.db.execute("SELECT 1 FROM entity WHERE value=?", (value,)).fetchone():
         return                                   # a rule already replaces this exact string
+    if typ != "not_sensitive" and _is_standin(L, value):
+        return                                   # a judge reading the copy reported one of our own stand-ins
     if typ == "person":
         if not L.entity("person", value):
             L.add_entity("person", value, _name_surrogate(L, value), source, match=match or "anywhere")
