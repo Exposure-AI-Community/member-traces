@@ -1,0 +1,158 @@
+"""Replace known sensitive strings everywhere, in every form.
+
+One compiled trie-shaped regex holds every literal: each value, its encoded variants, and for secrets
+every 12-character window of the random part ("fragments"), so a key cut by a line wrap or shown
+truncated is still found. A fragment hit is grown left and right for as long as the text keeps
+following the secret, and replaced by the same slice of the stand-in.
+"""
+import base64
+import json
+import math
+import re
+import urllib.parse
+
+FRAG = 12        # window length for partial copies of a secret
+MIN_BODY = 16    # no fragments for secrets whose random part is shorter than this
+
+# Format prefixes shared by every key of a provider: never part of a fragment (they match documentation).
+PREFIX = re.compile(
+    r"(?:sk-ant-[a-z]+\d*-|sk-proj-|sk-svcacct-|sk-or-v1-|sk_live_|sk_test_|rk_live_|sk-|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_"
+    r"|AKIA|ASIA|xox[a-z]-|AIza|eyJ[A-Za-z0-9_\-]*\.|exp_live_|re_|hf_|npm_|glpat-|dop_v1_|sbp_|sb_[a-z]+_|SG\."
+    r"|[A-Za-z]{2,12}[_\-])"
+)
+
+
+def body_start(value: str) -> int:
+    m = PREFIX.match(value)
+    return m.end() if m else 0
+
+
+def trie_regex(words) -> str:
+    """A regex matching any of `words`, longest match first, sharing prefixes (fast for thousands of literals)."""
+    root = {}
+    for w in words:
+        node = root
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = True
+
+    def emit(node):
+        end = "" in node
+        keys = [k for k in node if k]
+        if not keys:
+            return ""
+        alts = [re.escape(k) + emit(node[k]) for k in sorted(keys)]
+        if len(alts) == 1:
+            body = alts[0] if not end else "(?:" + alts[0] + ")"
+        else:
+            body = "(?:" + "|".join(alts) + ")"
+        return body + "?" if end else body
+
+    return emit(root)
+
+
+def b64_cores(raw: bytes, urlsafe=False):
+    """The part of base64(secret) that is the same wherever the secret sits inside a bigger encoded blob."""
+    enc = base64.urlsafe_b64encode if urlsafe else base64.b64encode
+    out = []
+    for k in range(3):
+        e = enc(b"\0" * k + raw).decode().rstrip("=")
+        out.append(e[math.ceil(8 * k / 6): (8 * (k + len(raw))) // 6])
+    return out
+
+
+def variants(value: str, surrogate: str):
+    """(literal, replacement) for the encoded forms of a secret. Stand-in has the same length, so cores line up."""
+    out = []
+    pairs = [
+        (json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(surrogate, ensure_ascii=False)[1:-1]),
+        (urllib.parse.quote(value, safe=""), urllib.parse.quote(surrogate, safe="")),
+        (value.encode("utf-8").hex(), surrogate.encode("utf-8").hex()),
+        (value.encode("utf-8").hex().upper(), surrogate.encode("utf-8").hex().upper()),
+    ]
+    for lit, rep in pairs:
+        if lit != value and len(lit) >= 12:
+            out.append((lit, rep))
+    rv, rs = value.encode("utf-8"), surrogate.encode("utf-8")
+    if len(rv) == len(rs) and len(rv) >= 12:
+        for safe in (False, True):
+            for lit, rep in zip(b64_cores(rv, safe), b64_cores(rs, safe)):
+                if len(lit) >= 16:
+                    out.append((lit, rep))
+    return out
+
+
+class Literals:
+    """entries: [{"value", "surrogate", "kind"}]; kind "secret" also gets variants and fragments."""
+
+    def __init__(self, entries):
+        self.rep = {}      # literal -> replacement string
+        self.frag = {}     # literal -> (value, surrogate, offset)
+        # longest values first, so a value that contains another wins its own literal
+        for e in sorted(entries, key=lambda e: -len(e["value"])):
+            v, s = e["value"], e["surrogate"]
+            if not v or v == s:
+                continue
+            self.rep.setdefault(v, s)
+            if e.get("kind") == "secret":
+                for lit, rep in variants(v, s):
+                    self.rep.setdefault(lit, rep)
+                b = body_start(v)
+                if len(v) - b >= MIN_BODY and len(v) == len(s):
+                    for i in range(b, len(v) - FRAG + 1):
+                        w = v[i:i + FRAG]
+                        if w not in self.rep:
+                            self.frag.setdefault(w, (v, s, i))
+        words = list(self.rep) + [w for w in self.frag if w not in self.rep]
+        self.rx = re.compile(trie_regex(words)) if words else None
+
+    def sub(self, text: str):
+        """(new text, number of replacements)."""
+        if not self.rx or len(text) < 4:
+            return text, 0
+        out, pos, n = [], 0, 0
+        for m in self.rx.finditer(text):
+            a, b = m.span()
+            if a < pos or a == b:
+                continue
+            lit = m.group(0)
+            if lit in self.rep:
+                rep = self.rep[lit]
+            else:
+                v, s, off = self.frag[lit]
+                while b < len(text) and off + (b - a) < len(v) and text[b] == v[off + (b - a)]:
+                    b += 1
+                while a > pos and off > 0 and text[a - 1] == v[off - 1]:
+                    a -= 1
+                    off -= 1
+                rep = s[off:off + (b - a)]
+            out.append(text[pos:a])
+            out.append(rep)
+            pos = b
+            n += 1
+        if not n:
+            return text, 0
+        out.append(text[pos:])
+        return "".join(out), n
+
+
+def demo():
+    import os
+    key = "sk-ant-api03-" + "Ab3dEf6hIj9kLmN2pQrS5tUvWx8yZ0aBcD"
+    fake = "sk-ant-api03-" + "Zz9yXw8vUt7sRq6pOn5mLk4jIh3gFe2dCb"
+    L = Literals([{"value": key, "surrogate": fake, "kind": "secret"}, {"value": "a@b.com", "surrogate": "u1@b.com", "kind": "email"}])
+    assert L.sub("x " + key + " y")[0] == "x " + fake + " y"
+    assert L.sub("mail a@b.com")[0] == "mail u1@b.com"
+    cut = key[20:41]                                   # a truncated display from the middle
+    got, n = L.sub("partial: " + cut + "...")
+    assert n == 1 and cut not in got and fake[20:41] in got, got
+    assert L.sub("docs say keys start with sk-ant-api03- always")[1] == 0     # the shared prefix is not a hit
+    blob = base64.b64encode(os.urandom(7) + key.encode() + os.urandom(5)).decode()
+    got, n = L.sub(blob)
+    assert n >= 1 and key.encode() not in base64.b64decode(got + "=" * (-len(got) % 4)), "secret inside a base64 blob"
+    assert L.sub(urllib.parse.quote("p@ss/w0rd+" + key, safe=""))[1] >= 1
+    print("match.py ok")
+
+
+if __name__ == "__main__":
+    demo()
