@@ -11,7 +11,7 @@ Anonymize your own coding-agent chat traces on your machine and donate them to t
 
 ```
 /plugin marketplace add Exposure-AI-Community/member-traces
-/plugin install member-traces
+/plugin install member-traces@exposure-ai
 /member-traces:donate
 ```
 

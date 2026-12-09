@@ -33,8 +33,9 @@ def start(job):
     if st.get("phase") in ("scanning", "applying", "verifying"):
         return {"started": False, "reason": "a %s job is already running" % st.get("job")}
     log = open(engine._state("job.log"), "w")
-    env = dict(os.environ, MT_HOME=engine.MT_HOME, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    p = subprocess.Popen([sys.executable, "-m", "mt", job], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, MT_HOME=engine.MT_HOME)
+    p = subprocess.Popen([sys.executable, "-m", "mt", job], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, cwd=root, start_new_session=True)   # cwd=root: -m finds this mt, not the project's
     engine.set_status(phase={"scan": "scanning", "apply": "applying", "verify": "verifying"}[job], job=job, pid=p.pid, error=None)
     return {"started": True, "reason": "running in the background; poll status"}
 
