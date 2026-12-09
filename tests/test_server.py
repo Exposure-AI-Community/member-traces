@@ -252,7 +252,7 @@ class ServerTest(unittest.TestCase):
         c.initialize({})
         _, body = c.call("upload")
         self.assertFalse(body["uploaded"])
-        self.assertIn("python3 -m mt upload", body["reason"])
+        self.assertIn("cli.py upload", body["reason"])
         self.assertEqual(self.api.uploaded, [])
         self.assertEqual(c.elicitations, [])
 

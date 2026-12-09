@@ -561,9 +561,9 @@ class Server:
         action = result.get("action")
         confirmed = (result.get("content") or {}).get("confirm") is True
         if action != "accept" or not confirmed:
-            return {"uploaded": False, "reason": "The person did not approve the upload (%s). Nothing "
-                    "was sent. They can run  " + UPLOAD_CMD + "  in a terminal later if they change "
-                    "their mind." % ("accepted without ticking the box" if action == "accept" else action)}
+            return {"uploaded": False, "reason": "The person did not approve the upload (%s). Nothing was sent. They can run  %s  in a "
+                    "terminal later if they change their mind."
+                    % ("accepted without ticking the box" if action == "accept" else action, UPLOAD_CMD)}
         return sanitize(api.upload(url, label))
 
 
