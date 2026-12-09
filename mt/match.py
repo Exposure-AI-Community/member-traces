@@ -37,6 +37,12 @@ def trie_regex(words) -> str:
         node[""] = True
 
     def emit(node):
+        run = []                       # walk an unbranched stretch in a loop: a 3,000-char key must not recurse 3,000 deep
+        while len(node) == 1 and "" not in node:
+            (k, node), = node.items()
+            run.append(re.escape(k))
+        if run:
+            return "".join(run) + emit(node)
         end = "" in node
         keys = [k for k in node if k]
         if not keys:
