@@ -35,8 +35,14 @@ class EndToEnd(unittest.TestCase):
         with open(os.path.join(proj, "s1.jsonl"), "w") as fh:
             for r in rows:
                 fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        rows.insert(0, {"type": "queue-operation", "operation": "enqueue", "content": rows[0]["message"]["content"]})
+        rows[1]["promptSource"] = "typed"
+        with open(os.path.join(proj, "s1.jsonl"), "w") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
         c = run(home, "scan")
         self.assertEqual(c["sessions"], 1)
+        self.assertGreater(c["queues"]["read"], 0)      # the typed prompt reaches the read queue though it was seen before
         # judge: answer every candidate; names are people, the rest is not sensitive
         while True:
             b = run(home, "next", "candidates", "50")

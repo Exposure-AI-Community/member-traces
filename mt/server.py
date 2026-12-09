@@ -30,10 +30,11 @@ QUEUES = ("candidates", "read", "audit")
 VERDICT_TYPES = ("person", "address", "secret", "handle", "other_pii", "not_sensitive")
 MATCH_MODES = ("anywhere", "capitalized")
 
+UPLOAD_CMD = "python3 %s upload" % os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cli.py")
 NO_ELICITATION_TEXT = (
     "Nothing was uploaded. Uploading needs the person's own approval, and this client "
     "cannot ask them from here. Tell the person to open a terminal in the plugin folder "
-    "and run:  python3 -m mt upload  (it shows what will be sent and asks before sending)."
+    "and run:  " + UPLOAD_CMD + "  (it shows what will be sent and asks before sending)."
 )
 
 
@@ -561,7 +562,7 @@ class Server:
         confirmed = (result.get("content") or {}).get("confirm") is True
         if action != "accept" or not confirmed:
             return {"uploaded": False, "reason": "The person did not approve the upload (%s). Nothing "
-                    "was sent. They can run  python3 -m mt upload  in a terminal later if they change "
+                    "was sent. They can run  " + UPLOAD_CMD + "  in a terminal later if they change "
                     "their mind." % ("accepted without ticking the box" if action == "accept" else action)}
         return sanitize(api.upload(url, label))
 

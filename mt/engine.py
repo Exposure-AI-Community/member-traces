@@ -111,14 +111,14 @@ def _scan_source(arg):
             for kind, text in r.texts(rec):
                 if len(text) < 6:
                     continue
+                is_h = int(kind == "human")
+                if is_h:                         # before the dedup: the same prompt often appears earlier as a queue record
+                    human.append(text)
                 if len(text) >= 64:
                     h = hash(text)
                     if h in _SEEN:
                         continue
                     _SEEN.add(h)
-                is_h = int(kind == "human")
-                if is_h:
-                    human.append(text)
                 for v, rule, ok in secrets.find_in_text(text):
                     if ok:
                         s = sure.setdefault(("secret", v), [0, rule])
@@ -178,7 +178,7 @@ def add_sure(L, kind, value, source, name=None, hits=0, cache=None):
     elif kind == "handle":
         fake = _handle_fake()
     elif kind == "address":
-        fake = ADDRESSES[len(value) % len(ADDRESSES)]
+        fake = _address_fake(value)
     else:
         fake = pii.fake(kind, value, 0) if kind in ("tckn", "iban") else secrets.fake_like(value)
     L.add_entity(kind, value, fake, source, name=name, hits=hits)
@@ -542,7 +542,21 @@ def _name_surrogate(L, value):
     return "".join(out)
 
 
+STREETS = ["Lale", "Çınar", "Örnek", "Yeni", "Papatya", "Ihlamur", "Sample", "Example"]
+
+
+def _address_fake(value):
+    """A whole address gets a whole made-up one; a piece ("Gül Sok", "Moda Cad") keeps its last word."""
+    words = value.split()
+    if any(c.isdigit() for c in value) and len(words) >= 4:
+        return ADDRESSES[len(value) % len(ADDRESSES)]
+    name = STREETS[sum(map(ord, value)) % len(STREETS)]
+    return name + " " + words[-1] if len(words) > 1 else name
+
+
 def _add_verdict(L, value, typ, match=None, source="judge"):
+    if typ != "not_sensitive" and L.db.execute("SELECT 1 FROM entity WHERE value=?", (value,)).fetchone():
+        return                                   # a rule already replaces this exact string
     if typ == "person":
         if not L.entity("person", value):
             L.add_entity("person", value, _name_surrogate(L, value), source, match=match or "anywhere")

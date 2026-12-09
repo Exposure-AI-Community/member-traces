@@ -20,7 +20,14 @@ def main(argv):
             d = json.load(sys.stdin)
             out = api.submit(d["batch_id"], d.get("verdicts") or [], d.get("found") or [])
         elif cmd == "upload":
-            opt = dict(zip(argv[1::2], argv[2::2]))
+            yes = "--yes" in argv
+            rest = [x for x in argv[1:] if x != "--yes"]
+            opt = dict(zip(rest[0::2], rest[1::2]))
+            rep = api.report()
+            print("Anonymized copy: %s\nReport: %s\nTo: %s" % (rep["out_dir"], rep["html"], (opt.get("--url") or "the address in MT_UPLOAD_URL").split("?")[0]))
+            if not yes and input("Upload it? [y/N] ").strip().lower() != "y":
+                print("Nothing was sent.")
+                return 0
             out = api.upload(opt.get("--url"), opt.get("--label"))
         else:
             print(__doc__)
