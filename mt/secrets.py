@@ -59,8 +59,11 @@ FORMAT_HINT = re.compile(r"sk-|gh[pousr]_|github_pat_|AKIA|ASIA|xox[abprs]-|AIza
 
 # NAME=value, NAME: value, "name": "value", --name value
 ASSIGN = re.compile(
-    r"""(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_.\-]{1,60})["']?\s*(?:=|:|\s)\s*["']?([^\s"'`,;<>(){}\[\]$\\]{8,200})"""
+    r"""(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_.\-]{1,60})["']?\s*(=|:|\s)\s*["']?([^\s"'`,;<>(){}\[\]$\\]{8,200})"""
 )
+# names that contain "token"/"key" but hold counts, ids, dates or file names, never a credential
+BENIGN_NAME = re.compile(r"(?i)tokens|tokeniz|token_?(?:id|count|speed|type|embd|limit|usage)|next\w*token|page_?token|expir|_at$|^(?:max|min|n|num)_|"
+                         r"\.(?:py|sh|json|c|h|ts|js|go|rs|onnx|md|txt|db)$|key_?(?:id|name|path|file|word|board)|keys$|primary|foreign|public")
 ASSIGN_HINT = re.compile(r"(?i)passw|pwd|secret|token|key|credential|authorization|dsn|webhook")
 
 TOKEN = re.compile(r"[A-Za-z0-9+/_=\-]{24,200}")
@@ -101,9 +104,11 @@ def find_in_text(text: str):
                 yield v, name, True
     if ASSIGN_HINT.search(text):
         for m in ASSIGN.finditer(text):
-            key, v = m.group(1), m.group(2).rstrip(".")
-            if SECRET_NAME.search(key) and plausible(v, False):
-                yield v, "assigned:" + key[:40], plausible(v, True)
+            key, v = m.group(1), m.group(3).rstrip(".")
+            if SECRET_NAME.search(key) and not BENIGN_NAME.search(key) and plausible(v, False):
+                # sure only for a real assignment (= or :) of a value with no structure of its own
+                sure = m.group(2) != " " and not m.group(2).isspace() and plausible(v, True) and not re.match(r"-|\d+:|\d{4}-\d\d-\d\d|[\w.]+[:/]", v)
+                yield v, "assigned:" + key[:40], sure
 
 
 def unknown_tokens(text: str):
@@ -115,8 +120,18 @@ def unknown_tokens(text: str):
             continue
         if t.count("/") >= 2 or t.count("-") >= 3 or t.count("_") >= 3 or not re.search(r"\d", t) or not re.search(r"[a-z]", t) or not re.search(r"[A-Z]", t):
             continue
-        if entropy(t) >= 4.0:
+        if entropy(t) >= 4.0 and not _b64_text(t):
             yield t, m.start(), m.end()
+
+
+def _b64_text(t: str) -> bool:
+    """Base64 of ordinary text is content, not a credential."""
+    import base64
+    try:
+        raw = base64.b64decode(t[:len(t) // 4 * 4], validate=True)
+    except ValueError:
+        return False
+    return len(raw) >= 12 and sum(32 <= b < 127 or b in (9, 10, 13) or b >= 0xC2 for b in raw) >= 0.95 * len(raw)
 
 
 def fake_like(value: str) -> str:
