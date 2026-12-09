@@ -43,7 +43,7 @@ If `status` or `report` lists items the engine marks as needing a person (for ex
 
 Call `apply` and poll `status` until `applied`. Then call `verify` and poll until the phase is `verified` or the job finishes with items in the `audit` queue.
 
-If the audit queue has items, run an audit round: the workflow with args `{"queues": ["audit"]}`, or `member-traces:judge` subagents with "Drain the audit queue.". Then `apply` and `verify` again. Do at most 3 audit rounds. If verify still reports leftovers after the third, stop: tell the person plainly that verification did not pass, how many leftovers remain, that nothing will be uploaded, and that the anonymized copy is in the output folder for them to inspect.
+If the audit queue has items, run an audit round: the workflow with args `{"queues": ["audit"]}`, or `member-traces:judge` subagents with "Drain the audit queue.". Then call `status`: if `needs_apply` is true the judges found something new, so `apply` and `verify` again (the copy on disk is stale until you do); if it is false, the audit found nothing and you go on. Do at most 3 audit rounds. If verify still reports leftovers after the third, stop: tell the person plainly that verification did not pass, how many leftovers remain, that nothing will be uploaded, and that the anonymized copy is in the output folder for them to inspect.
 
 ## 6. Report
 

@@ -384,9 +384,13 @@ def apply():
     finally:
         os.unlink(snap)
     L.db.execute("DELETE FROM chunk WHERE queue='audit'")
-    random.shuffle(samples)
-    for s in samples[:300]:
-        L.add_chunk("audit", s)
+    rounds = L.meta("audit_rounds") or 0
+    if rounds < 2:                               # ponytail: two sampled audit rounds, raise if judges keep finding things in the second
+        random.shuffle(samples)
+        for s in samples[:300]:
+            L.add_chunk("audit", s)
+        L.meta("audit_rounds", rounds + 1)
+    L.meta("entities_at_apply", len(L.entities()))
     counts = dict(tot, errors=len(errors))
     L.meta("apply_counts", counts)
     L.meta("apply_errors", errors[:50])
@@ -548,6 +552,11 @@ def _add_verdict(L, value, typ, match=None, source="judge"):
         add_sure(L, "other", value, source, name="found by judge")
 
 
+def needs_apply(L):
+    at = L.meta("entities_at_apply")
+    return at is not None and at != len(L.entities())
+
+
 def next_batch(queue="candidates", n=40):
     L = ledger()
     batch, items = L.take(queue, n)
@@ -561,8 +570,8 @@ def next_batch(queue="candidates", n=40):
             out.append({"id": str(it["id"]), "text": lit.sub(it["text"])[0] if queue == "read" else it["text"]})
     rem = L.remaining()[queue]
     L.close()
-    if queue != "candidates" or batch:
-        set_status(phase=get_status().get("phase") if get_status().get("phase") in ("applied", "verified") else "judging")
+    if batch and get_status().get("phase") == "scanned":
+        set_status(phase="judging")
     return {"batch_id": batch, "items": out, "remaining": rem}
 
 
@@ -595,7 +604,10 @@ def submit(batch_id, verdicts=(), found=()):
             _add_verdict(L, val, typ, f.get("match"))
             accepted += 1
     L.db.executemany("UPDATE chunk SET done=1 WHERE id=?", [(c["id"],) for c in chunks.values()])
+    stale = needs_apply(L)
     L.close()
+    if stale and get_status().get("phase") in ("applied", "verified"):
+        set_status(phase="judging")              # the copy on disk no longer reflects the ledger: no upload until apply + verify run again
     return {"accepted": accepted, "rejected": rejected}
 
 

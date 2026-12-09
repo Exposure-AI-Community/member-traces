@@ -12,6 +12,7 @@ def status():
         L = engine.ledger()
         st["queues"] = L.remaining()
         st["counts"] = L.meta("scan_counts") or {}
+        st["needs_apply"] = engine.needs_apply(L)
         L.close()
     except Exception as e:
         st.setdefault("queues", {"candidates": 0, "read": 0, "audit": 0})
