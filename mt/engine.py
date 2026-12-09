@@ -573,12 +573,14 @@ def needs_apply(L):
 
 def next_batch(queue="candidates", n=40):
     L = ledger()
+    if queue == "candidates":
+        n *= 3                                   # one string and a line of context each: 120 fit a batch, and a big corpus has tens of thousands
     batch, items = L.take(queue, n)
     lit = Literals([{"value": e["value"], "surrogate": e["surrogate"], "kind": e["kind"]} for e in L.entities() if e["kind"] == "secret"])
     out = []
     for it in items:
         if queue == "candidates":
-            ctx = [lit.sub(c)[0] if it["hint"] != "secret" else c for c in json.loads(it["contexts"] or "[]")]
+            ctx = [lit.sub(c)[0] if it["hint"] != "secret" else c for c in json.loads(it["contexts"] or "[]")[:1 if it["hint"] == "name" else 2]]
             out.append({"id": str(it["id"]), "value": it["value"], "hint": it["hint"], "contexts": ctx})
         else:
             out.append({"id": str(it["id"]), "text": lit.sub(it["text"])[0] if queue == "read" else it["text"]})

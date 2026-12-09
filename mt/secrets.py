@@ -107,7 +107,8 @@ def find_in_text(text: str):
             key, v = m.group(1), m.group(3).rstrip(".")
             if SECRET_NAME.search(key) and not BENIGN_NAME.search(key) and plausible(v, False):
                 # sure only for a real assignment (= or :) of a value with no structure of its own
-                sure = m.group(2) != " " and not m.group(2).isspace() and plausible(v, True) and not re.match(r"-|\d+:|\d{4}-\d\d-\d\d|[\w.]+[:/]", v)
+                # a bare "key"/"token" is as often a dict key, an S3 key or a page token as a credential: the judge decides
+                sure = not re.fullmatch(r"(?i)key|keys|token|auth|credential|dsn|webhook", key) and m.group(2) != " " and not m.group(2).isspace() and plausible(v, True) and not re.match(r"-|\d+:|\d{4}-\d\d-\d\d|[\w.]+[:/]", v)
                 yield v, "assigned:" + key[:40], sure
 
 
