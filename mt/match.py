@@ -88,6 +88,10 @@ def variants(value: str, surrogate: str):
     return out
 
 
+_RUN = re.compile(r"[A-Za-z0-9+/_=\-]{%d,}" % FRAG)
+_RUN_OK = re.compile(r"[A-Za-z0-9+/_=\-]+")
+
+
 class Literals:
     """entries: [{"value", "surrogate", "kind"}]; kind "secret" also gets variants and fragments."""
 
@@ -109,19 +113,39 @@ class Literals:
                         w = v[i:i + FRAG]
                         if w not in self.rep:
                             self.frag.setdefault(w, (v, s, i))
-        words = list(self.rep) + [w for w in self.frag if w not in self.rep]
+        # Fragments made of token characters are looked up by sliding a window over token runs (a set
+        # lookup per position); putting 20,000 of them in the regex made it 3x slower on real traces.
+        slow = [w for w in self.frag if not _RUN_OK.fullmatch(w)]
+        words = list(self.rep) + slow
         self.rx = re.compile(trie_regex(words)) if words else None
+        self.windows = any(_RUN_OK.fullmatch(w) for w in self.frag)
+
+    def _hits(self, text):
+        """(start, end, literal) of everything found, in text order."""
+        hits = [(m.start(), m.end(), m.group(0)) for m in self.rx.finditer(text)] if self.rx else []
+        if self.windows:
+            frag, extra = self.frag, []
+            for m in _RUN.finditer(text):
+                run, base, i, last = m.group(0), m.start(), 0, len(m.group(0)) - FRAG
+                while i <= last:
+                    w = run[i:i + FRAG]
+                    if w in frag:
+                        extra.append((base + i, base + i + FRAG, w))
+                        i += FRAG
+                    else:
+                        i += 1
+            if extra:
+                hits = sorted(hits + extra, key=lambda h: (h[0], h[2] not in self.rep))
+        return hits
 
     def sub(self, text: str):
         """(new text, number of replacements)."""
-        if not self.rx or len(text) < 4:
+        if len(text) < 4 or not (self.rx or self.windows):
             return text, 0
         out, pos, n = [], 0, 0
-        for m in self.rx.finditer(text):
-            a, b = m.span()
+        for a, b, lit in self._hits(text):
             if a < pos or a == b:
                 continue
-            lit = m.group(0)
             if lit in self.rep:
                 rep = self.rep[lit]
             else:
