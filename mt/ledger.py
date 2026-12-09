@@ -61,6 +61,8 @@ class Ledger:
         """Reserve up to n open items of a queue under a new batch id."""
         now = time.time()
         batch = uuid.uuid4().hex[:12]
+        self.db.commit()
+        self.db.execute("BEGIN IMMEDIATE")   # parallel judges must never get the same items
         if queue == "candidates":
             rows = self.db.execute("SELECT id FROM candidate WHERE verdict IS NULL AND (batch IS NULL OR batch_at < ?) ORDER BY human DESC, (hint='secret') DESC, count DESC LIMIT ?",
                                    (now - BATCH_TTL, n)).fetchall()

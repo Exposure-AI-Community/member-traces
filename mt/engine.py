@@ -1,0 +1,646 @@
+"""The engine: scan -> judge -> apply -> verify. Deterministic; the only model in the loop is the judge,
+and it only answers "what is this string?" through next_batch/submit."""
+import hashlib
+import json
+import os
+import random
+import re
+import secrets as _rand
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from multiprocessing import Pool
+
+from . import pii, secrets
+from .ledger import Ledger
+from .match import Literals, variants
+from .readers import all_readers
+from .readers.base import leaves
+
+try:
+    from . import names as N
+except ImportError:          # names.py is optional at import time; without it names are replaced as plain literals
+    N = None
+
+HOME = os.path.expanduser("~")
+MT_HOME = os.environ.get("MT_HOME") or os.path.join(HOME, ".local", "share", "member-traces")
+OUT = os.path.join(MT_HOME, "out")
+GENERIC_USERS = {"root", "ubuntu", "user", "admin", "ec2-user", "runner", "home", "dev", "pi", "debian", "vagrant", "codespace", "node"}
+ADDRESSES = ["Örnek Mah. Lale Sok. No:12 D:3, Çankaya/Ankara", "Yeni Mah. 1453. Sok. No:7, Nilüfer/Bursa", "12 Example Street, Flat 4, London N1 9GU",
+             "Cumhuriyet Cad. No:48 K:2, Konak/İzmir", "100 Sample Avenue, Suite 210, Springfield, IL 62701", "Atatürk Bulvarı No:101 D:9, Kadıköy/İstanbul"]
+
+
+def _state(name):
+    os.makedirs(MT_HOME, mode=0o700, exist_ok=True)
+    return os.path.join(MT_HOME, name)
+
+
+def ledger():
+    return Ledger(_state("ledger.db"))
+
+
+def set_status(**kw):
+    p = _state("status.json")
+    cur = get_status()
+    cur.update(kw, at=time.time())
+    with open(p + ".tmp", "w") as fh:
+        json.dump(cur, fh)
+    os.replace(p + ".tmp", p)
+
+
+def get_status():
+    try:
+        return json.load(open(_state("status.json")))
+    except (OSError, ValueError):
+        return {"phase": "new", "progress": None, "error": None}
+
+
+def _workers():
+    return max(1, min(12, (os.cpu_count() or 2) - 1))
+
+
+def mask(v: str) -> str:
+    return v[:4] + "…(%d chars)" % len(v)
+
+
+# ---------------------------------------------------------------- scan
+
+_READERS = None
+_SEEN = set()
+
+
+def _readers():
+    global _READERS
+    if _READERS is None:
+        _READERS = {r.name: r for r in all_readers(HOME)}
+    return _READERS
+
+
+def _ctx(text, a, b, pad=70):
+    return text[max(0, a - pad):b + pad].replace("\n", " ")
+
+
+def _scan_source(arg):
+    rname, rel, path = arg
+    from .readers.base import Source
+    r = _readers()[rname]
+    src = Source(rname, rel, path)
+    sure, cand, human, cwds = {}, {}, [], set()
+    if getattr(r, "skip", None) and r.skip(src):
+        return {"skipped": 1}
+
+    def note(hint, value, ctx, is_human):
+        c = cand.get(value)
+        if c is None:
+            c = cand[value] = [hint, 0, 0, []]
+        c[1] += 1
+        c[2] |= is_human
+        if len(c[3]) < 2 and ctx:
+            c[3].append(ctx)
+
+    n = 0
+    try:
+        for rec in r.records(src):
+            n += 1
+            if isinstance(rec.get("cwd"), str):
+                cwds.add(rec["cwd"])
+            rec = r.structural(rec)
+            for kind, text in r.texts(rec):
+                if len(text) < 6:
+                    continue
+                if len(text) >= 64:
+                    h = hash(text)
+                    if h in _SEEN:
+                        continue
+                    _SEEN.add(h)
+                is_h = int(kind == "human")
+                if is_h:
+                    human.append(text)
+                for v, rule, ok in secrets.find_in_text(text):
+                    if ok:
+                        s = sure.setdefault(("secret", v), [0, rule])
+                        s[0] += 1
+                    else:
+                        i = text.find(v)
+                        note("secret", v, _ctx(text, i, i + len(v)), is_h)
+                for v, a, b in secrets.unknown_tokens(text):
+                    note("secret", v, _ctx(text, a, b, 50), is_h)
+                for k, v, ok in pii.find(text):
+                    if ok:
+                        s = sure.setdefault((k, v), [0, k])
+                        s[0] += 1
+                    else:
+                        i = text.find(v)
+                        note("id", v, _ctx(text, i, i + len(v)), is_h)
+                if N is not None:
+                    for v, a, b in N.name_candidates(text):
+                        note("name", v, _ctx(text, a, b), is_h)
+    except Exception as e:                       # one unreadable file must not stop the run
+        return {"error": "%s: %s" % (rel, e), "records": n}
+    return {"records": n, "sure": sure, "cand": cand, "human": human, "cwds": cwds}
+
+
+def _sources():
+    out = []
+    for r in _readers().values():
+        try:
+            for s in r.sources():
+                out.append((r.name, s.rel, s.path))
+        except Exception as e:
+            print("reader %s failed to list sources: %s" % (r.name, e), file=sys.stderr)
+    return out
+
+
+def _handle_fake():
+    return "dev" + "".join(_rand.choice("abcdefghijkmnpqrstuvwxyz") for _ in range(5))
+
+
+def add_sure(L, kind, value, source, name=None, hits=0, cache=None):
+    """Put a sure finding in the ledger with a stand-in of the same shape."""
+    if L.entity(kind, value):
+        if hits:
+            L.add_entity(kind, value, None, source, hits=hits)
+        return
+    cache = cache if cache is not None else {}
+    if kind == "secret":
+        fake = secrets.fake_like(value)
+    elif kind == "email":
+        key = ("email", value.lower())
+        fake = pii.fake("email", value, len([k for k in cache if k[0] == "email"]) + 1 + (L.meta("email_n") or 0), cache.get(key))
+        cache.setdefault(key, fake)
+    elif kind == "phone":
+        key = ("phone", "".join(c for c in value if c.isdigit())[-10:])
+        fake = pii.fake("phone", value, 0, cache.get(key))
+        cache.setdefault(key, fake)
+    elif kind == "handle":
+        fake = _handle_fake()
+    elif kind == "address":
+        fake = ADDRESSES[len(value) % len(ADDRESSES)]
+    else:
+        fake = pii.fake(kind, value, 0) if kind in ("tckn", "iban") else secrets.fake_like(value)
+    L.add_entity(kind, value, fake, source, name=name, hits=hits)
+
+
+def scan():
+    set_status(phase="scanning", progress={"done": 0, "total": 0, "note": "listing sessions"}, error=None)
+    srcs = _sources()
+    sure, cand, human, cwds, stats = {}, {}, {}, set(), Counter()
+    errors = []
+    with Pool(_workers()) as pool:
+        for i, res in enumerate(pool.imap_unordered(_scan_source, srcs, chunksize=2), 1):
+            stats["skipped"] += res.get("skipped", 0)
+            stats["records"] += res.get("records", 0)
+            if res.get("error"):
+                errors.append(res["error"])
+            for k, (c, name) in res.get("sure", {}).items():
+                s = sure.setdefault(k, [0, name])
+                s[0] += c
+            for v, (hint, c, h, ctxs) in res.get("cand", {}).items():
+                e = cand.get(v)
+                if e is None:
+                    cand[v] = [hint, c, h, ctxs]
+                else:
+                    e[1] += c
+                    e[2] |= h
+                    if len(e[3]) < 2:
+                        e[3].extend(ctxs[:2 - len(e[3])])
+            for t in res.get("human", []):
+                human.setdefault(hashlib.sha1(t.encode("utf-8", "replace")).hexdigest(), t)
+            cwds |= res.get("cwds", set())
+            if i % 20 == 0 or i == len(srcs):
+                set_status(progress={"done": i, "total": len(srcs), "note": "reading sessions"})
+                print("progress scan %d/%d sessions" % (i, len(srcs)), flush=True)
+    set_status(progress={"done": len(srcs), "total": len(srcs), "note": "writing ledger"})
+    L = ledger()
+    cache = {}
+    for name, value, src in secrets.harvest_disk(HOME, cwds):
+        add_sure(L, "secret", value, "disk", name=name)
+    for (kind, value), (c, name) in sure.items():
+        add_sure(L, kind, value, "trace", name=name, hits=c, cache=cache)
+    user = os.path.basename(HOME.rstrip("/"))
+    if len(user) >= 4 and user.lower() not in GENERIC_USERS:
+        add_sure(L, "handle", user, "identity", name="os username")
+    try:
+        gname = subprocess.run(["git", "config", "--global", "user.name"], capture_output=True, text=True, timeout=5).stdout.strip()
+        if gname:
+            cand.setdefault(gname, ["name", 1, 1, ["git config user.name = " + gname]])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    known = {r["value"] for r in L.entities()}
+    n_c = 0
+    for v, (hint, c, h, ctxs) in cand.items():
+        if v not in known:
+            L.add_candidate(hint, v, c, h, ctxs)
+            n_c += 1
+    done_read = set(L.meta("read_hashes") or [])
+    buf, size = [], 0
+    for hsh, t in human.items():
+        if hsh in done_read:
+            continue
+        done_read.add(hsh)
+        for i in range(0, len(t), 6000):
+            piece = t[i:i + 6000]
+            if size + len(piece) > 6000 and buf:
+                L.add_chunk("read", "\n\n-----\n\n".join(buf))
+                buf, size = [], 0
+            buf.append(piece)
+            size += len(piece)
+    if buf:
+        L.add_chunk("read", "\n\n-----\n\n".join(buf))
+    L.meta("read_hashes", sorted(done_read))
+    counts = dict(sessions=len(srcs), records=stats["records"], skipped_own=stats["skipped"], errors=len(errors),
+                  entities=dict(Counter(r["kind"] for r in L.entities())), candidates=n_c, queues=L.remaining())
+    L.meta("scan_counts", counts)
+    L.meta("scan_errors", errors[:50])
+    L.close()
+    set_status(phase="scanned", progress=None, counts=counts)
+    return counts
+
+
+# ---------------------------------------------------------------- apply
+
+_LIT = None
+_NAMES = None
+_MEMO = {}
+
+
+def _snapshot(L):
+    ents = L.entities()
+    lit = []
+    for e in ents:
+        if e["kind"] == "person" and N is not None:
+            continue
+        lit.append({"value": e["value"], "surrogate": e["surrogate"], "kind": e["kind"]})
+        if e["kind"] == "handle":
+            for f in (str.lower, str.upper, str.capitalize):
+                if f(e["value"]) != e["value"]:
+                    lit.append({"value": f(e["value"]), "surrogate": f(e["surrogate"]), "kind": "handle"})
+    people = [{"value": e["value"], "surrogate": e["surrogate"], "match": e["match"] or "anywhere"} for e in ents if e["kind"] == "person"]
+    return {"literals": lit, "people": people if N is not None else []}
+
+
+def _init(snap_path):
+    global _LIT, _NAMES
+    snap = json.load(open(snap_path))
+    _LIT = Literals(snap["literals"])
+    _NAMES = N.compile_names(snap["people"]) if (N is not None and snap["people"]) else None
+    _MEMO.clear()
+
+
+def _fix(s):
+    if len(s) < 4:
+        return s
+    if len(s) >= 48:
+        got = _MEMO.get(s)
+        if got is not None:
+            return got
+    out, _ = _LIT.sub(s)
+    if _NAMES is not None:
+        out, _ = _NAMES.sub(out)
+    if len(s) >= 48 and len(_MEMO) < 200_000:
+        _MEMO[s] = out
+    return out
+
+
+def _scrub(v):
+    if isinstance(v, str):
+        return _fix(v)
+    if isinstance(v, list):
+        return [_scrub(x) for x in v]
+    if isinstance(v, dict):
+        return {_fix(k): _scrub(x) for k, x in v.items()}
+    return v
+
+
+def _apply_source(arg):
+    rname, rel, path = arg
+    from .readers.base import Source
+    r = _readers()[rname]
+    src = Source(rname, rel, path)
+    if getattr(r, "skip", None) and r.skip(src):
+        return {"skipped": 1}
+    dest = os.path.join(OUT, rname, _fix(rel))
+    if not dest.endswith(".jsonl"):
+        dest += ".jsonl"
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    try:
+        with open(dest + ".part", "w", encoding="utf-8") as out:
+            st = r.transform(src, _scrub, out)
+        os.replace(dest + ".part", dest)
+    except Exception as e:
+        return {"error": "%s: %s" % (rel, e)}
+    samples = []
+    try:                                        # a few random pieces of the output, for the audit judge
+        size = os.path.getsize(dest)
+        with open(dest, encoding="utf-8", errors="replace") as fh:
+            for _ in range(2):
+                fh.seek(random.randrange(max(1, size)))
+                fh.readline()
+                line = fh.readline()
+                if not line:
+                    continue
+                try:
+                    big = [s for s in leaves(json.loads(line)) if len(s) >= 300 and not s.startswith("[removed:")]
+                except ValueError:
+                    continue
+                if big:
+                    s = random.choice(big)
+                    o = random.randrange(max(1, len(s) - 3000))
+                    samples.append(s[o:o + 3000])
+    except OSError:
+        pass
+    st = dict(st)
+    st.update(files=1, bytes=os.path.getsize(dest), samples=samples)
+    return st
+
+
+def apply():
+    set_status(phase="applying", progress={"done": 0, "total": 0, "note": "building matcher"}, error=None)
+    L = ledger()
+    fd, snap = tempfile.mkstemp(dir=MT_HOME, suffix=".snap")
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(_snapshot(L), fh)
+    if os.path.isdir(OUT):
+        shutil.rmtree(OUT)
+    os.makedirs(OUT, mode=0o700)
+    srcs = _sources()
+    tot, samples, errors = Counter(), [], []
+    try:
+        with Pool(_workers(), initializer=_init, initargs=(snap,)) as pool:
+            for i, res in enumerate(pool.imap_unordered(_apply_source, srcs, chunksize=2), 1):
+                if res.get("error"):
+                    errors.append(res["error"])
+                samples.extend(res.pop("samples", []))
+                for k, v in res.items():
+                    if isinstance(v, int):
+                        tot[k] += v
+                if i % 20 == 0 or i == len(srcs):
+                    set_status(progress={"done": i, "total": len(srcs), "note": "writing anonymized copy"})
+                    print("progress apply %d/%d sessions" % (i, len(srcs)), flush=True)
+    finally:
+        os.unlink(snap)
+    L.db.execute("DELETE FROM chunk WHERE queue='audit'")
+    random.shuffle(samples)
+    for s in samples[:300]:
+        L.add_chunk("audit", s)
+    counts = dict(tot, errors=len(errors))
+    L.meta("apply_counts", counts)
+    L.meta("apply_errors", errors[:50])
+    L.close()
+    set_status(phase="applied", progress=None, apply=counts)
+    return counts
+
+
+# ---------------------------------------------------------------- verify
+
+_SURR = None
+
+
+def _init_verify(snap_path):
+    global _SURR, _NAMES
+    snap = json.load(open(snap_path))
+    _SURR = set(snap["surrogates"])
+    _NAMES = N.compile_names(snap["people"]) if (N is not None and snap["people"]) else None
+    _SEEN.clear()
+
+
+def _is_surrogate(v):
+    return v in _SURR or any(v in s for s in _SURR if len(s) >= len(v) and len(v) >= 12)
+
+
+def _verify_file(path):
+    left = Counter()
+    examples = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                for s in leaves(rec):
+                    if len(s) < 6:
+                        continue
+                    if len(s) >= 64:
+                        h = hash(s)
+                        if h in _SEEN:
+                            continue
+                        _SEEN.add(h)
+                    for v, rule, ok in secrets.find_in_text(s):
+                        if ok and v not in _SURR and not _is_surrogate(v):
+                            left["secret pattern: " + rule.split(":")[0]] += 1
+                            examples.setdefault("secret pattern: " + rule.split(":")[0], mask(v))
+                    for k, v, ok in pii.find(s):
+                        if ok and v not in _SURR:
+                            left[k] += 1
+                            examples.setdefault(k, mask(v))
+                    if _NAMES is not None:
+                        for a, b, val in _NAMES.find(s):
+                            left["name"] += 1
+                            examples.setdefault("name", mask(val))
+    except OSError as e:
+        left["unreadable file"] += 1
+        examples["unreadable file"] = str(e)
+    return dict(left), examples
+
+
+def verify():
+    """Independent check of the written copy. Passes only when nothing known is left."""
+    set_status(phase="verifying", progress={"done": 0, "total": 0, "note": "searching the copy for every known value"}, error=None)
+    L = ledger()
+    ents = L.entities()
+    surr = {e["surrogate"] for e in ents}
+    needles = {}
+    for e in ents:
+        if e["kind"] == "person":
+            continue
+        forms = [e["value"]]
+        if e["kind"] == "secret":
+            forms += [lit for lit, _ in variants(e["value"], e["surrogate"])]
+        for f in forms:
+            j = json.dumps(f, ensure_ascii=False)[1:-1]
+            for x in {f, j}:
+                if len(x) >= 6 and x not in surr and not any(x in s for s in surr):
+                    needles[x] = e["id"]
+    left, examples = Counter(), {}
+    # 1) plain fixed-string search with grep: a different code path from the replacer
+    fd, nf = tempfile.mkstemp(dir=MT_HOME, suffix=".needles")
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(n for n in needles if "\n" not in n) + "\n")
+    try:
+        if needles and shutil.which("grep"):
+            p = subprocess.run(["grep", "-rFoh", "-f", nf, OUT], capture_output=True)
+            hits = Counter(p.stdout.decode("utf-8", "replace").split("\n"))
+            hits.pop("", None)
+            for n, c in hits.items():
+                e = next((x for x in ents if x["id"] == needles.get(n)), None)
+                key = "known %s still present" % (e["kind"] if e else "value")
+                left[key] += c
+                examples.setdefault(key, mask(n) + (" [%s]" % e["name"] if e and e["name"] else ""))
+            grep_used = True
+        else:
+            grep_used = False
+    finally:
+        os.unlink(nf)
+    # 2) re-run every detector on the copy: anything it finds that is not one of our stand-ins is a leftover
+    files = [os.path.join(d, f) for d, _, fs in os.walk(OUT) for f in fs if f.endswith(".jsonl")]
+    fd, snap = tempfile.mkstemp(dir=MT_HOME, suffix=".snap")
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump({"surrogates": sorted(surr), "people": _snapshot(L)["people"]}, fh)
+    try:
+        with Pool(_workers(), initializer=_init_verify, initargs=(snap,)) as pool:
+            for i, (l, ex) in enumerate(pool.imap_unordered(_verify_file, files, chunksize=4), 1):
+                left.update(l)
+                for k, v in ex.items():
+                    examples.setdefault(k, v)
+                if i % 40 == 0 or i == len(files):
+                    set_status(progress={"done": i, "total": len(files), "note": "re-running detectors on the copy"})
+                    print("progress verify %d/%d files" % (i, len(files)), flush=True)
+    finally:
+        os.unlink(snap)
+    res = {"ok": not left, "leftovers": dict(left), "examples": examples, "files": len(files), "needles": len(needles), "grep": grep_used}
+    L.meta("verify", res)
+    L.close()
+    set_status(phase="verified" if res["ok"] else "applied", progress=None, verify=res)
+    return res
+
+
+# ---------------------------------------------------------------- judge
+
+def _name_surrogate(L, value):
+    """Stand-in for a person's name, part by part, so "Sezgin" and "Sezgin Baba" stay the same person."""
+    seed = L.meta("seed")
+    if not seed:
+        seed = _rand.token_hex(16)
+        L.meta("seed", seed)
+    parts = re.split(r"(\s+|[._\-]+)", value)
+    taken = {r["part"] for r in L.db.execute("SELECT part FROM namepart")} | {r["surrogate"].casefold() for r in L.db.execute("SELECT surrogate FROM namepart")}
+    out = []
+    for p in parts:
+        if not p or not p[0].isalpha():
+            out.append(p)
+            continue
+        key = p.casefold()
+        row = L.db.execute("SELECT surrogate FROM namepart WHERE part=?", (key,)).fetchone()
+        if row:
+            fake = row[0]
+        else:
+            fake = N.pick_surrogate(p, taken | {key}, bytes.fromhex(seed)) if N is not None else "Person%d" % (len(taken) + 1)
+            L.db.execute("INSERT INTO namepart VALUES(?,?)", (key, fake))
+            taken.add(fake.casefold())
+        out.append(fake.lower() if p.islower() else fake.upper() if p.isupper() and len(p) > 1 else fake)
+    return "".join(out)
+
+
+def _add_verdict(L, value, typ, match=None, source="judge"):
+    if typ == "person":
+        if not L.entity("person", value):
+            L.add_entity("person", value, _name_surrogate(L, value), source, match=match or "anywhere")
+    elif typ in ("secret", "address", "handle"):
+        add_sure(L, typ, value, source, name="found by judge")
+    elif typ == "other_pii":
+        add_sure(L, "other", value, source, name="found by judge")
+
+
+def next_batch(queue="candidates", n=40):
+    L = ledger()
+    batch, items = L.take(queue, n)
+    lit = Literals([{"value": e["value"], "surrogate": e["surrogate"], "kind": e["kind"]} for e in L.entities() if e["kind"] == "secret"])
+    out = []
+    for it in items:
+        if queue == "candidates":
+            ctx = [lit.sub(c)[0] if it["hint"] != "secret" else c for c in json.loads(it["contexts"] or "[]")]
+            out.append({"id": str(it["id"]), "value": it["value"], "hint": it["hint"], "contexts": ctx})
+        else:
+            out.append({"id": str(it["id"]), "text": lit.sub(it["text"])[0] if queue == "read" else it["text"]})
+    rem = L.remaining()[queue]
+    L.close()
+    if queue != "candidates" or batch:
+        set_status(phase=get_status().get("phase") if get_status().get("phase") in ("applied", "verified") else "judging")
+    return {"batch_id": batch, "items": out, "remaining": rem}
+
+
+def submit(batch_id, verdicts=(), found=()):
+    L = ledger()
+    accepted, rejected = 0, []
+    cands = {str(r["id"]): r for r in L.db.execute("SELECT * FROM candidate WHERE batch=?", (batch_id,))}
+    chunks = {str(r["id"]): r for r in L.db.execute("SELECT * FROM chunk WHERE batch=?", (batch_id,))}
+    if not cands and not chunks:
+        L.close()
+        return {"accepted": 0, "rejected": [{"id": batch_id, "why": "unknown or expired batch"}]}
+    for v in verdicts or ():
+        c = cands.get(str(v.get("id")))
+        typ = v.get("type")
+        if c is None or typ not in ("person", "address", "secret", "handle", "other_pii", "not_sensitive"):
+            rejected.append({"id": str(v.get("id")), "why": "not in this batch" if c is None else "unknown type"})
+            continue
+        _add_verdict(L, c["value"], typ, v.get("match"))
+        L.db.execute("UPDATE candidate SET verdict=? WHERE id=?", (typ, c["id"]))
+        accepted += 1
+    hay = "\n".join([c["value"] + "\n" + (c["contexts"] or "") for c in cands.values()] + [c["text"] for c in chunks.values()])
+    hay_json = json.dumps(hay, ensure_ascii=False)
+    for f in found or ():
+        val, typ = f.get("value") or "", f.get("type")
+        if len(val) < 2 or typ not in ("person", "address", "secret", "handle", "other_pii"):
+            rejected.append({"value": val[:4], "why": "empty or unknown type"})
+        elif val not in hay and val not in hay_json:
+            rejected.append({"value": val[:4] + "…", "why": "does not occur literally in this batch"})
+        else:
+            _add_verdict(L, val, typ, f.get("match"))
+            accepted += 1
+    L.db.executemany("UPDATE chunk SET done=1 WHERE id=?", [(c["id"],) for c in chunks.values()])
+    L.close()
+    return {"accepted": accepted, "rejected": rejected}
+
+
+# ---------------------------------------------------------------- report / upload
+
+def report():
+    L = ledger()
+    ents = L.entities()
+    rotate = Counter()
+    for e in ents:
+        if e["kind"] == "secret" and (e["hits"] or 0) > 0:
+            rotate[e["name"] or "unnamed"] += e["hits"]
+    summary = {"found": dict(Counter(e["kind"] for e in ents)), "scan": L.meta("scan_counts"), "apply": L.meta("apply_counts"), "verify": L.meta("verify"),
+               "queues": L.remaining(), "errors": (L.meta("scan_errors") or []) + (L.meta("apply_errors") or [])}
+    L.close()
+    rot = [{"name": k, "where": v} for k, v in rotate.most_common()]
+    html = _state("report.html")
+    rows = "".join("<tr><td>%s</td><td>%d</td></tr>" % (re.sub(r"[<>&]", "", r["name"]), r["where"]) for r in rot)
+    with open(html, "w", encoding="utf-8") as fh:
+        fh.write("<!doctype html><meta charset=utf-8><title>member-traces report</title><style>body{font:15px system-ui;max-width:760px;margin:40px auto;padding:0 16px}"
+                 "td,th{padding:4px 12px;border-bottom:1px solid #ccc;text-align:left}pre{background:#f4f4f4;padding:12px;overflow:auto}</style>"
+                 "<h1>member-traces report</h1><p>Anonymized copy: <code>%s</code></p><h2>Summary</h2><pre>%s</pre>"
+                 "<h2>Rotate these</h2><p>These credentials appeared in your traces. They are replaced in the copy, but the originals on your disk still hold them.</p>"
+                 "<table><tr><th>Name</th><th>Times seen</th></tr>%s</table>" % (OUT, json.dumps(summary, indent=1, ensure_ascii=False).replace("<", "&lt;"), rows))
+    return {"summary": summary, "rotate": rot, "html": html, "out_dir": OUT}
+
+
+def upload(url=None, label=None):
+    import tarfile
+    import urllib.request
+    st = get_status()
+    if st.get("phase") != "verified":
+        return {"uploaded": False, "bytes": 0, "where": "", "reason": "not verified yet: run verify until nothing is left"}
+    url = url or os.environ.get("MT_UPLOAD_URL")
+    if not url:
+        return {"uploaded": False, "bytes": 0, "where": "", "reason": "no upload address: pass --url or set MT_UPLOAD_URL"}
+    tgz = _state("upload.tar.gz")
+    with open(os.path.join(OUT, "manifest.json"), "w") as fh:
+        json.dump({"label": label, "made": time.time(), "tool": "member-traces", "verify": st.get("verify"), "apply": st.get("apply")}, fh)
+    with tarfile.open(tgz, "w:gz", compresslevel=6) as tar:
+        tar.add(OUT, arcname="traces")
+    size = os.path.getsize(tgz)
+    with open(tgz, "rb") as fh:
+        req = urllib.request.Request(url, data=fh, method="PUT", headers={"Content-Length": str(size), "Content-Type": "application/gzip"})
+        with urllib.request.urlopen(req, timeout=3600) as resp:
+            code = resp.status
+    os.unlink(tgz)
+    return {"uploaded": 200 <= code < 300, "bytes": size, "where": url.split("?")[0], "reason": "HTTP %d" % code}

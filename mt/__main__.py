@@ -1,0 +1,37 @@
+"""python3 -m mt <scan|apply|verify|status|report|next QUEUE [N]|submit|upload [--url URL] [--label NAME]>"""
+import json
+import sys
+
+from . import api, engine
+
+
+def main(argv):
+    cmd = argv[0] if argv else "status"
+    try:
+        if cmd in ("scan", "apply", "verify"):
+            out = getattr(engine, cmd)()
+        elif cmd == "status":
+            out = api.status()
+        elif cmd == "report":
+            out = api.report()
+        elif cmd == "next":
+            out = api.next_batch(argv[1] if len(argv) > 1 else "candidates", int(argv[2]) if len(argv) > 2 else 40)
+        elif cmd == "submit":
+            d = json.load(sys.stdin)
+            out = api.submit(d["batch_id"], d.get("verdicts") or [], d.get("found") or [])
+        elif cmd == "upload":
+            opt = dict(zip(argv[1::2], argv[2::2]))
+            out = api.upload(opt.get("--url"), opt.get("--label"))
+        else:
+            print(__doc__)
+            return 2
+    except Exception as e:
+        if cmd in ("scan", "apply", "verify"):
+            engine.set_status(phase="failed", error="%s: %s" % (type(e).__name__, e), progress=None)
+        raise
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
