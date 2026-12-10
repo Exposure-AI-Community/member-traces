@@ -528,6 +528,12 @@ def _trie_regex(keys, literal=False):
         return re.escape(ch)
 
     def emit(node):
+        run = []                       # unbranched stretch in a loop: a very long token must not recurse once per letter
+        while len(node) == 1 and "" not in node:
+            (ch, node), = node.items()
+            run.append(piece(ch))
+        if run:
+            return "".join(run) + emit(node)
         alts = [piece(ch) + emit(child) for ch, child in sorted(node.items()) if ch != ""]
         if not alts:
             return ""
