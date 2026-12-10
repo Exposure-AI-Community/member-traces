@@ -29,8 +29,9 @@ HOME = os.path.expanduser("~")
 MT_HOME = os.environ.get("MT_HOME") or os.path.join(HOME, ".local", "share", "member-traces")
 OUT = os.path.join(MT_HOME, "out")
 GENERIC_USERS = {"root", "ubuntu", "user", "admin", "ec2-user", "runner", "home", "dev", "pi", "debian", "vagrant", "codespace", "node"}
-ADDRESSES = ["Örnek Mah. Lale Sok. No:12 D:3, Çankaya/Ankara", "Yeni Mah. 1453. Sok. No:7, Nilüfer/Bursa", "12 Example Street, Flat 4, London N1 9GU",
-             "Cumhuriyet Cad. No:48 K:2, Konak/İzmir", "100 Sample Avenue, Suite 210, Springfield, IL 62701", "Atatürk Bulvarı No:101 D:9, Kadıköy/İstanbul"]
+# made-up places built from ordinary words, never from first names (a stand-in must not look like a judged person)
+ADDRESSES = ["Örnek Mah. Deneme Sok. No:12 D:3, Merkez/Örnekil", "Numune Mah. 1453. Sok. No:7, Merkez/Örnekil", "12 Example Street, Flat 4, Sampletown EX1 9ZZ",
+             "Örnek Cad. No:48 K:2, Merkez/Örnekil", "100 Sample Avenue, Suite 210, Exampleville, EX 62701", "Deneme Bulvarı No:101 D:9, Merkez/Örnekil"]
 
 
 def _state(name):
@@ -309,7 +310,10 @@ def _fix(s):
     else:                                        # one pass in effect: the name pass never sees a stand-in the literal pass wrote
         hold = []
         out, n = _LIT.sub(s, hold)
-        out, _ = _NAMES.sub(out)
+        for _ in range(3):                       # a match can hide its neighbour ("ali-veli": one regex pass takes one)
+            out, k = _NAMES.sub(out)
+            if not k:
+                break
         if n:
             out = _MARK.sub(lambda m: hold[int(m.group(1))], out)
     if len(s) >= 48 and len(_MEMO) < 200_000:
@@ -415,12 +419,15 @@ def apply():
 # ---------------------------------------------------------------- verify
 
 _SURR = None
+_CLEARED, _ORIG = set(), set()   # judged not sensitive / every value the scan saw in the originals
 
 
 def _init_verify(snap_path):
     global _SURR, _NAMES
     snap = json.load(open(snap_path))
     _SURR = set(snap["surrogates"])
+    global _CLEARED, _ORIG
+    _CLEARED, _ORIG = set(snap["cleared"]), set(snap["orig"])
     _NAMES = N.compile_names(snap["people"]) if (N is not None and snap["people"]) else None
     _SEEN.clear()
 
@@ -448,11 +455,13 @@ def _verify_file(path):
                             continue
                         _SEEN.add(h)
                     for v, rule, ok in secrets.find_in_text(s):
-                        if ok and v not in _SURR and not _is_surrogate(v):
-                            left["secret pattern: " + rule.split(":")[0]] += 1
-                            examples.setdefault("secret pattern: " + rule.split(":")[0], mask(v))
+                        if ok and v not in _SURR and not _is_surrogate(v) and v not in _CLEARED:
+                            k = "secret pattern: " + rule.split(":")[0] if v in _ORIG else "byproduct"
+                            left[k] += 1
+                            examples.setdefault(k, mask(v))
                     for k, v, ok in pii.find(s):
-                        if ok and v not in _SURR and not any(v in x for x in _SURR):
+                        if ok and v not in _SURR and not any(v in x for x in _SURR) and v not in _CLEARED:
+                            k = k if v in _ORIG else "byproduct"
                             left[k] += 1
                             examples.setdefault(k, mask(v))
                     if _NAMES is not None:
@@ -509,7 +518,10 @@ def verify():
     fd, snap = tempfile.mkstemp(dir=MT_HOME, suffix=".snap")
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w") as fh:
-        json.dump({"surrogates": sorted(surr), "people": _snapshot(L)["people"]}, fh)
+        cands = L.db.execute("SELECT value, verdict FROM candidate").fetchall()
+        json.dump({"surrogates": sorted(surr), "people": _snapshot(L)["people"],
+                   "cleared": [c[0] for c in cands if c[1] == "not_sensitive"],
+                   "orig": [c[0] for c in cands] + [e["value"] for e in ents]}, fh)
     try:
         with Pool(_workers(), initializer=_init_verify, initargs=(snap,)) as pool:
             for i, (l, ex) in enumerate(pool.imap_unordered(_verify_file, files, chunksize=4), 1):
@@ -521,7 +533,10 @@ def verify():
                     print("progress verify %d/%d files" % (i, len(files)), flush=True)
     finally:
         os.unlink(snap)
-    res = {"ok": not left, "leftovers": dict(left), "examples": examples, "files": len(files), "needles": len(needles), "grep": grep_used}
+    # a pattern hit that the scan never saw in the originals was made by a replacement (half of it is stand-in):
+    # counted, not blocking
+    byp = left.pop("byproduct", 0)
+    res = {"ok": not left, "leftovers": dict(left), "byproducts": byp, "examples": examples, "files": len(files), "needles": len(needles), "grep": grep_used}
     L.meta("verify", res)
     L.close()
     set_status(phase="verified" if res["ok"] else "applied", progress=None, verify=res)
@@ -588,8 +603,8 @@ def _name_surrogate(L, value, taken=None):
     seed = _name_seed(L)
     taken = _taken(L) if taken is None else taken
     out = []
-    for p in re.split(r"(\s+|[._\-]+)", value):
-        if not p or not p[0].isalpha():
+    for p in re.split(r"([^\W\d_]+)", value):      # every run of letters is a part; "~Aysan", "@mert", "x 'elif'" too
+        if len(p) < 2 or not p[0].isalpha():
             out.append(p)
             continue
         fake = _part_surrogate(L, p, taken, seed)
@@ -600,10 +615,13 @@ def _name_surrogate(L, value, taken=None):
 def repair_names(L):
     """Before every apply: a stand-in that is used twice, or that is (or starts with) a real name
     part judged later, is picked again, and every person's stand-in is rebuilt from the parts."""
+    for e in L.entities():
+        if e["kind"] == "address" and e["surrogate"] != _address_fake(e["value"]):
+            L.db.execute("UPDATE entity SET surrogate=? WHERE id=?", (_address_fake(e["value"]), e["id"]))
     people = [e for e in L.entities() if e["kind"] == "person"]
     real = set()
     for e in people:
-        real.update(_k(p) for p in re.split(r"\s+|[._\-]+", e["value"]) if p and p[0].isalpha())
+        real.update(_k(p) for p in re.findall(r"[^\W\d_]{2,}", e["value"]))
     rows = L.db.execute("SELECT part, surrogate FROM namepart").fetchall()
     seen, bad = set(), []
     for part, fake in rows:
@@ -617,11 +635,34 @@ def repair_names(L):
         fake = _name_surrogate(L, e["value"], taken)
         if fake != e["surrogate"]:
             L.db.execute("UPDATE entity SET surrogate=? WHERE id=?", (fake, e["id"]))
+    if N is not None and people:
+        # the matcher is the judge of what counts as a leftover, so ask it: no stand-in may be something it would find
+        M = N.compile_names([{"value": e["value"], "surrogate": "x", "match": e["match"] or "anywhere"} for e in people])
+        for _ in range(4):
+            hit = [part for part, fake in L.db.execute("SELECT part, surrogate FROM namepart").fetchall()
+                   if M.find(fake) or M.find(fake.lower()) or M.find("ve " + fake + " dedi")]
+            if not hit:
+                break
+            bad += hit
+            for part in hit:
+                fake = _synth_name(part, taken | {_k(part)}, random.Random("%s%s%d" % (_name_seed(L), part, len(bad))))
+                L.db.execute("UPDATE namepart SET surrogate=? WHERE part=?", (fake, part))
+                taken.add(_k(fake))
+        for e in people:
+            fake = _name_surrogate(L, e["value"], taken)
+            if fake != e["surrogate"]:
+                L.db.execute("UPDATE entity SET surrogate=? WHERE id=?", (fake, e["id"]))
+        # other stand-ins (an email keeps its domain, a made-up address) must not carry a judged name either
+        final = N.compile_names([{"value": e["value"], "surrogate": e["surrogate"], "match": e["match"] or "anywhere"}
+                                 for e in L.entities() if e["kind"] == "person"])
+        for e in L.entities():
+            if e["kind"] != "person" and e["surrogate"] and M.find(e["surrogate"]):
+                L.db.execute("UPDATE entity SET surrogate=? WHERE id=?", (final.sub(e["surrogate"])[0], e["id"]))
     L.db.commit()
     return len(bad)
 
 
-STREETS = ["Lale", "Çınar", "Örnek", "Yeni", "Papatya", "Ihlamur", "Sample", "Example"]
+STREETS = ["Örnek", "Deneme", "Numune", "Sample", "Example", "Placeholder"]
 
 
 def _address_fake(value):
@@ -637,7 +678,7 @@ def _is_standin(L, value):
     if L.db.execute("SELECT 1 FROM entity WHERE surrogate=?", (value,)).fetchone():
         return True
     fakes = {_k(r[0]) for r in L.db.execute("SELECT surrogate FROM namepart")}
-    parts = [_k(p) for p in re.split(r"[\s._\-]+", value) if p]
+    parts = [_k(p) for p in re.findall(r"[^\W\d_]{2,}", value)]
     return bool(parts) and all(p in fakes for p in parts)
 
 
