@@ -18,7 +18,7 @@ const KNOWN = ['candidates', 'read', 'audit']
 const QUEUES = (Array.isArray(settings.queues) ? settings.queues : ['candidates', 'read']).filter(q => KNOWN.includes(q))
 // 3 queues x 5 agents stays under the 16-agent concurrency default.
 const PER_QUEUE = Math.max(1, Math.min(5, Number(settings.agentsPerQueue) || 4))
-const MAX_ROUNDS = Math.max(1, Math.min(20, Number(settings.maxRounds) || 8))
+const MAX_ROUNDS = Math.max(1, Math.min(60, Number(settings.maxRounds) || 40))
 
 const RESULT = {
   type: 'object',
@@ -36,7 +36,7 @@ function brief(queue, worker) {
   return 'Drain the member-traces "' + queue + '" queue. You are judge ' + (worker + 1) + ' of ' + PER_QUEUE +
     ' working on this queue at the same time; the engine hands each of you different batches. ' +
     'Follow your instructions: take a batch with next_batch (queue "' + queue + '"), judge every item, ' +
-    'submit with its batch_id, and repeat until next_batch returns no items or you have done about 15 batches. ' +
+    'submit with its batch_id, and repeat until next_batch returns no items or you have done 5 batches. ' +
     'Return counts only, never any value from the items.'
 }
 

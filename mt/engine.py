@@ -231,7 +231,12 @@ def scan():
         pass
     known = {r["value"] for r in L.entities()}
     n_c = 0
+    listed = N._forms() if N is not None else {}
     for v, (hint, c, h, ctxs) in cand.items():
+        # a capitalised run with no word from the name lists is a title or product 49 times in 50 (measured):
+        # judged in bulk without context instead of one by one
+        if hint == "name" and " " in v and not h and not any(w in listed for w in v.split()):
+            hint, ctxs = "phrase", []
         if v not in known:
             L.add_candidate(hint, v, c, h, ctxs)
             n_c += 1
@@ -585,13 +590,13 @@ def needs_apply(L):
 
 def next_batch(queue="candidates", n=40):
     L = ledger()
-    if queue == "candidates":
-        n *= 3                                   # one string and a line of context each: 120 fit a batch, and a big corpus has tens of thousands
     batch, items = L.take(queue, n)
     lit = Literals([{"value": e["value"], "surrogate": e["surrogate"], "kind": e["kind"]} for e in L.entities() if e["kind"] == "secret"])
     out = []
     for it in items:
-        if queue == "candidates":
+        if queue == "candidates" and it["hint"] == "phrase":
+            out.append({"id": str(it["id"]), "value": it["value"], "hint": "phrase"})
+        elif queue == "candidates":
             ctx = [lit.sub(c)[0] if it["hint"] != "secret" else c for c in json.loads(it["contexts"] or "[]")[:1 if it["hint"] == "name" else 2]]
             out.append({"id": str(it["id"]), "value": it["value"], "hint": it["hint"], "contexts": ctx})
         else:

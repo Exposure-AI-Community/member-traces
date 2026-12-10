@@ -64,8 +64,12 @@ class Ledger:
         self.db.commit()
         self.db.execute("BEGIN IMMEDIATE")   # parallel judges must never get the same items
         if queue == "candidates":
-            rows = self.db.execute("SELECT id FROM candidate WHERE verdict IS NULL AND (batch IS NULL OR batch_at < ?) ORDER BY human DESC, (hint='secret') DESC, count DESC LIMIT ?",
-                                   (now - BATCH_TTL, n)).fetchall()
+            # one kind per batch: bare phrases come 300 at a time without context, the rest 120 with a line each
+            top = self.db.execute("SELECT hint FROM candidate WHERE verdict IS NULL AND (batch IS NULL OR batch_at < ?) ORDER BY (hint='phrase'), human DESC, (hint='secret') DESC, count DESC LIMIT 1",
+                                  (now - BATCH_TTL,)).fetchone()
+            phrase = bool(top) and top[0] == "phrase"
+            rows = self.db.execute("SELECT id FROM candidate WHERE verdict IS NULL AND (batch IS NULL OR batch_at < ?) AND (hint='phrase') = ? ORDER BY human DESC, (hint='secret') DESC, count DESC LIMIT ?",
+                                   (now - BATCH_TTL, int(phrase), n * 7 if phrase else n * 3)).fetchall()
             self.db.executemany("UPDATE candidate SET batch=?, batch_at=? WHERE id=?", [(batch, now, r[0]) for r in rows])
             items = [dict(r) for r in self.db.execute("SELECT id,hint,value,contexts FROM candidate WHERE batch=?", (batch,))]
         else:
