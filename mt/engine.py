@@ -216,6 +216,7 @@ def scan():
     set_status(progress={"done": len(srcs), "total": len(srcs), "note": "writing ledger"})
     L = ledger()
     cache = {}
+    L.db.execute("DELETE FROM entity WHERE source='trace'")     # rule findings are rebuilt by every scan; judged ones stay
     for name, value, src in secrets.harvest_disk(HOME, cwds):
         add_sure(L, "secret", value, "disk", name=name)
     for (kind, value), (c, name) in sure.items():
@@ -365,6 +366,7 @@ def _apply_source(arg):
 def apply():
     set_status(phase="applying", progress={"done": 0, "total": 0, "note": "building matcher"}, error=None)
     L = ledger()
+    repair_names(L)
     fd, snap = tempfile.mkstemp(dir=MT_HOME, suffix=".snap")
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w") as fh:
@@ -522,29 +524,89 @@ def verify():
 
 # ---------------------------------------------------------------- judge
 
-def _name_surrogate(L, value):
-    """Stand-in for a person's name, part by part, so "Sezgin" and "Sezgin Baba" stay the same person."""
+_CONS, _VOW = "bcdghklmnrstvyz", "aeıioöuü"
+
+
+def _synth_name(part, banned, rng):
+    """A made-up name with the same suffix class as `part`: the list of real stand-ins is a few
+    hundred long and a big corpus has thousands of people."""
+    cls = N.name_class(part) if N is not None else None
+    for _ in range(4000):
+        w = rng.choice(_CONS) + rng.choice(_VOW) + rng.choice(_CONS) + rng.choice(_VOW) + rng.choice(["", "", "n", "r", "l", "m", "k", "t", "s", "z"])
+        if rng.random() < 0.4:
+            w = w[:2] + rng.choice("lnrs") + w[2:]
+        fake = w.capitalize()
+        if fake.casefold() not in banned and (N is None or (N.name_class(fake) == cls and not _real_prefix(fake.casefold(), banned))):
+            return fake
+    return "Kişi%d" % len(banned)
+
+
+def _real_prefix(fake, banned):
+    return any(fake[:k] in banned for k in range(5, len(fake)))
+
+
+def _name_seed(L):
     seed = L.meta("seed")
     if not seed:
         seed = _rand.token_hex(16)
         L.meta("seed", seed)
-    parts = re.split(r"(\s+|[._\-]+)", value)
-    taken = {r["part"] for r in L.db.execute("SELECT part FROM namepart")} | {r["surrogate"].casefold() for r in L.db.execute("SELECT surrogate FROM namepart")}
+    return seed
+
+
+def _part_surrogate(L, p, taken, seed):
+    """Stand-in for one name part; unique, and never a real name part of this ledger."""
+    key = p.casefold()
+    row = L.db.execute("SELECT surrogate FROM namepart WHERE part=?", (key,)).fetchone()
+    if row:
+        return row[0]
+    fake = N.pick_surrogate(p, taken | {key}, bytes.fromhex(seed)) if N is not None else None
+    if not fake or fake.casefold() in taken or fake.casefold() == key or _real_prefix(fake.casefold(), taken):
+        fake = _synth_name(p, taken | {key}, random.Random(seed + key))
+    L.db.execute("INSERT INTO namepart VALUES(?,?)", (key, fake))
+    taken.add(fake.casefold())
+    return fake
+
+
+def _taken(L):
+    return {r["part"] for r in L.db.execute("SELECT part FROM namepart")} | {r["surrogate"].casefold() for r in L.db.execute("SELECT surrogate FROM namepart")}
+
+
+def _name_surrogate(L, value, taken=None):
+    """Stand-in for a person's name, part by part, so "Sezgin" and "Sezgin Baba" stay the same person."""
+    seed = _name_seed(L)
+    taken = _taken(L) if taken is None else taken
     out = []
-    for p in parts:
+    for p in re.split(r"(\s+|[._\-]+)", value):
         if not p or not p[0].isalpha():
             out.append(p)
             continue
-        key = p.casefold()
-        row = L.db.execute("SELECT surrogate FROM namepart WHERE part=?", (key,)).fetchone()
-        if row:
-            fake = row[0]
-        else:
-            fake = N.pick_surrogate(p, taken | {key}, bytes.fromhex(seed)) if N is not None else "Person%d" % (len(taken) + 1)
-            L.db.execute("INSERT INTO namepart VALUES(?,?)", (key, fake))
-            taken.add(fake.casefold())
+        fake = _part_surrogate(L, p, taken, seed)
         out.append(fake.lower() if p.islower() else fake.upper() if p.isupper() and len(p) > 1 else fake)
     return "".join(out)
+
+
+def repair_names(L):
+    """Before every apply: a stand-in that is used twice, or that is (or starts with) a real name
+    part judged later, is picked again, and every person's stand-in is rebuilt from the parts."""
+    people = [e for e in L.entities() if e["kind"] == "person"]
+    real = set()
+    for e in people:
+        real.update(p.casefold() for p in re.split(r"\s+|[._\-]+", e["value"]) if p and p[0].isalpha())
+    rows = L.db.execute("SELECT part, surrogate FROM namepart").fetchall()
+    seen, bad = set(), []
+    for part, fake in rows:
+        f = fake.casefold()
+        if f in seen or f in real or _real_prefix(f, real):
+            bad.append(part)
+        seen.add(f)
+    L.db.executemany("DELETE FROM namepart WHERE part=?", [(p,) for p in bad])
+    taken = _taken(L) | real
+    for e in people:
+        fake = _name_surrogate(L, e["value"], taken)
+        if fake != e["surrogate"]:
+            L.db.execute("UPDATE entity SET surrogate=? WHERE id=?", (fake, e["id"]))
+    L.db.commit()
+    return len(bad)
 
 
 STREETS = ["Lale", "Çınar", "Örnek", "Yeni", "Papatya", "Ihlamur", "Sample", "Example"]

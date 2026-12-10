@@ -10,10 +10,10 @@ ROLE = set("noreply no-reply donotreply do-not-reply info support hello contact 
 EXAMPLE_DOMAINS = ("example.com", "example.org", "example.net", "test.com", "localhost", "users.noreply.github.com", "anthropic.com", "s.whatsapp.net", "c.us", "g.us")
 
 EMAIL = re.compile(r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9][A-Za-z0-9._%+\-]{0,63})@([A-Za-z0-9\-]{1,63}(?:\.[A-Za-z0-9\-]{1,63}){0,3})\.([A-Za-z]{2,10})(?![A-Za-z0-9\-])")
-PHONE_TR = re.compile(r"(?<![\d.+])(\+90|0090|0)?([ (]{0,2})5\d{2}([ )\-]{0,2})\d{3}([ \-]?)\d{2}([ \-]?)\d{2}(?![\d.])")
-PHONE_INTL = re.compile(r"(?<![\d.+])\+\d{1,3}[ \-]?\(?\d{2,4}\)?(?:[ \-]?\d{2,4}){2,4}(?![\d.])")
+PHONE_TR = re.compile(r"(?<![\w.+\-])(\+90|0090|0)?([ (]{0,2})5\d{2}([ )\-]{0,2})\d{3}([ \-]?)\d{2}([ \-]?)\d{2}(?!\w|[.\-]\w)")
+PHONE_INTL = re.compile(r"(?<![\w.+\-])\+\d{1,3}[ \-]?\(?\d{2,4}\)?(?:[ \-]?\d{2,4}){2,4}(?!\w|[.\-]\w)")
 WA_JID = re.compile(r"(?<!\d)(\d{10,15})@(?:s\.whatsapp\.net|c\.us)")
-TCKN = re.compile(r"(?<![\d.])[1-9]\d{10}(?![\d.])")
+TCKN = re.compile(r"(?<![\w.\-])[1-9]\d{10}(?!\w|[.\-]\w)")
 TCKN_CTX = re.compile(r"(?i)t\.?c\.?\s*(?:kimlik|no)|kimlik|tckn|national id|identity number")
 IBAN = re.compile(r"\bTR\d{2}(?: ?\d{4}){5} ?\d{2}\b")
 
