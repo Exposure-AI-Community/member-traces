@@ -138,8 +138,9 @@ class Literals:
                 hits = sorted(hits + extra, key=lambda h: (h[0], h[2] not in self.rep))
         return hits
 
-    def sub(self, text: str):
-        """(new text, number of replacements)."""
+    def sub(self, text: str, hold=None):
+        """(new text, number of replacements). With `hold` (a list), each replacement goes into the list and
+        the text gets a marker \ue000<index>\ue001 instead, so a later pass cannot touch the stand-ins."""
         if len(text) < 4 or not (self.rx or self.windows):
             return text, 0
         out, pos, n = [], 0, 0
@@ -157,7 +158,11 @@ class Literals:
                     off -= 1
                 rep = s[off:off + (b - a)]
             out.append(text[pos:a])
-            out.append(rep)
+            if hold is None:
+                out.append(rep)
+            else:
+                out.append("\ue000%d\ue001" % len(hold))
+                hold.append(rep)
             pos = b
             n += 1
         if not n:

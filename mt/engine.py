@@ -270,6 +270,7 @@ def scan():
 
 _LIT = None
 _NAMES = None
+_MARK = re.compile("\ue000(\\d+)\ue001")
 _MEMO = {}
 
 
@@ -303,9 +304,14 @@ def _fix(s):
         got = _MEMO.get(s)
         if got is not None:
             return got
-    out, _ = _LIT.sub(s)
-    if _NAMES is not None:
+    if _NAMES is None:
+        out, _ = _LIT.sub(s)
+    else:                                        # one pass in effect: the name pass never sees a stand-in the literal pass wrote
+        hold = []
+        out, n = _LIT.sub(s, hold)
         out, _ = _NAMES.sub(out)
+        if n:
+            out = _MARK.sub(lambda m: hold[int(m.group(1))], out)
     if len(s) >= 48 and len(_MEMO) < 200_000:
         _MEMO[s] = out
     return out
@@ -446,7 +452,7 @@ def _verify_file(path):
                             left["secret pattern: " + rule.split(":")[0]] += 1
                             examples.setdefault("secret pattern: " + rule.split(":")[0], mask(v))
                     for k, v, ok in pii.find(s):
-                        if ok and v not in _SURR:
+                        if ok and v not in _SURR and not any(v in x for x in _SURR):
                             left[k] += 1
                             examples.setdefault(k, mask(v))
                     if _NAMES is not None:
@@ -524,6 +530,11 @@ def verify():
 
 # ---------------------------------------------------------------- judge
 
+def _k(s):
+    """Comparison key for name parts: the matcher ignores case and Turkish diacritics, so must we."""
+    return N.fold(s) if N is not None else s.casefold()
+
+
 _CONS, _VOW = "bcdghklmnrstvyz", "aeıioöuü"
 
 
@@ -536,7 +547,7 @@ def _synth_name(part, banned, rng):
         if rng.random() < 0.4:
             w = w[:2] + rng.choice("lnrs") + w[2:]
         fake = w.capitalize()
-        if fake.casefold() not in banned and (N is None or (N.name_class(fake) == cls and not _real_prefix(fake.casefold(), banned))):
+        if _k(fake) not in banned and (N is None or (N.name_class(fake) == cls and not _real_prefix(_k(fake), banned))):
             return fake
     return "Kişi%d" % len(banned)
 
@@ -556,19 +567,20 @@ def _name_seed(L):
 def _part_surrogate(L, p, taken, seed):
     """Stand-in for one name part; unique, and never a real name part of this ledger."""
     key = p.casefold()
+    fk = _k(p)
     row = L.db.execute("SELECT surrogate FROM namepart WHERE part=?", (key,)).fetchone()
     if row:
         return row[0]
-    fake = N.pick_surrogate(p, taken | {key}, bytes.fromhex(seed)) if N is not None else None
-    if not fake or fake.casefold() in taken or fake.casefold() == key or _real_prefix(fake.casefold(), taken):
-        fake = _synth_name(p, taken | {key}, random.Random(seed + key))
+    fake = N.pick_surrogate(p, taken | {fk}, bytes.fromhex(seed)) if N is not None else None
+    if not fake or _k(fake) in taken or _k(fake) == fk or _real_prefix(_k(fake), taken):
+        fake = _synth_name(p, taken | {fk}, random.Random(seed + key))
     L.db.execute("INSERT INTO namepart VALUES(?,?)", (key, fake))
-    taken.add(fake.casefold())
+    taken.add(_k(fake))
     return fake
 
 
 def _taken(L):
-    return {r["part"] for r in L.db.execute("SELECT part FROM namepart")} | {r["surrogate"].casefold() for r in L.db.execute("SELECT surrogate FROM namepart")}
+    return {_k(r["part"]) for r in L.db.execute("SELECT part FROM namepart")} | {_k(r["surrogate"]) for r in L.db.execute("SELECT surrogate FROM namepart")}
 
 
 def _name_surrogate(L, value, taken=None):
@@ -591,11 +603,11 @@ def repair_names(L):
     people = [e for e in L.entities() if e["kind"] == "person"]
     real = set()
     for e in people:
-        real.update(p.casefold() for p in re.split(r"\s+|[._\-]+", e["value"]) if p and p[0].isalpha())
+        real.update(_k(p) for p in re.split(r"\s+|[._\-]+", e["value"]) if p and p[0].isalpha())
     rows = L.db.execute("SELECT part, surrogate FROM namepart").fetchall()
     seen, bad = set(), []
     for part, fake in rows:
-        f = fake.casefold()
+        f = _k(fake)
         if f in seen or f in real or _real_prefix(f, real):
             bad.append(part)
         seen.add(f)
@@ -624,8 +636,8 @@ def _address_fake(value):
 def _is_standin(L, value):
     if L.db.execute("SELECT 1 FROM entity WHERE surrogate=?", (value,)).fetchone():
         return True
-    fakes = {r[0].casefold() for r in L.db.execute("SELECT surrogate FROM namepart")}
-    parts = [p.casefold() for p in re.split(r"[\s._\-]+", value) if p]
+    fakes = {_k(r[0]) for r in L.db.execute("SELECT surrogate FROM namepart")}
+    parts = [_k(p) for p in re.split(r"[\s._\-]+", value) if p]
     return bool(parts) and all(p in fakes for p in parts)
 
 
