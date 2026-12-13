@@ -748,8 +748,9 @@ class NameMatcher:
                 return idx, m.start("w"), m.end("w"), m.group("wa") or "", False
             # Not a valid inflection: a long "anywhere" name is still replaced as a substring.
             jdx = self._j.get(key)
-            if jdx is not None and not softened:
-                return jdx, m.start("w"), m.end("w"), (ws or m.group("wa") or ""), False
+            rest = re.match(r"[^\W\d_]*", text[m.end("w"):]).group()
+            if jdx is not None and not softened and (not rest or rest[0].isupper() or fold(rest) in _GLUED_TITLES):
+                return jdx, m.start("w"), m.end("w"), (m.group("wa") or ""), False
             return None
         if m.group("c") is not None:
             idx = self._c.get(_SEP_RE.sub(" ", m.group("c")))
