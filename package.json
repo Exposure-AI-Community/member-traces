@@ -1,0 +1,26 @@
+{
+  "name": "exposure-traces",
+  "version": "0.2.0",
+  "description": "Anonymize your own coding-agent transcripts on your machine and donate them to Exposure. This package is the install wizard: npx -y github:Exposure-AI-Community/member-traces",
+  "type": "module",
+  "bin": {
+    "exposure-traces": "wizard/wizard.mjs"
+  },
+  "files": [
+    "wizard/",
+    "mt/",
+    "cli.py",
+    "server.py",
+    "skills/",
+    "agents/",
+    "workflows/",
+    ".claude-plugin/",
+    ".mcp.json",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": "github:Exposure-AI-Community/member-traces",
+  "homepage": "https://github.com/Exposure-AI-Community/member-traces"
+}
