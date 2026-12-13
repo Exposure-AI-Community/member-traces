@@ -567,7 +567,7 @@ def verify():
             for x in {f, j}:
                 if len(x) >= 6 and x not in surr:
                     needles[x] = e["id"]
-                    if e["kind"] in WORDY and len(e["value"]) < 8:
+                    if e["kind"] in WORDY:
                         wordy.add(x)
     left, examples = Counter(), {}
     # 1) plain fixed-string search with grep: a different code path from the replacer
@@ -585,7 +585,7 @@ def verify():
                 # not the ID 307. Count the hits again as whole values: no escape before, no digit run around.
                 def whole(n):
                     if n in wordy:               # the replacer takes a short handle as a whole word only, so do we
-                        return "(?<![^\\W\\d_])" + re.escape(n) + "(?![^\\W\\d_])"
+                        return "(?<![A-Za-z]|[^\\x00-\\x7f])" + re.escape(n) + "(?![A-Za-z]|[^\\x00-\\x7f])"   # any non-ASCII character counts as a letter
                     return ("(?<![0-9])" if n[0].isdigit() else "(?<!\\\\)" if n[0] in "ntrbfu" else "") + re.escape(n) + ("(?![0-9])" if n[-1].isdigit() else "")
                 p = subprocess.run(["grep", "-rhoP", "|".join(whole(n) for n in hits), OUT], capture_output=True)
                 if p.returncode < 2:

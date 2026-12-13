@@ -741,7 +741,8 @@ class NameMatcher:
                 if stem[:1].islower() and base not in (_lists()["given"] if softened else _name_keys()[2]):
                     return None                  # maxim+um, serd+e: a lowercase word takes a suffix as a name only when it is a Turkish list name (ahmedin)
                 whole = (stem + ws).lower()
-                if whole in _wordsets()[0] or whole in _wordsets()[1]:
+                last = whole.split()[-1]              # Hugging Fac + e: the last word spells "face"
+                if whole in _wordsets()[0] or whole in _wordsets()[1] or (last != whole and last in _wordsets()[0]):
                     return None                  # tim + e is the word "time", not Tim'e
                 return idx, m.start("w"), m.end("w"), ws, softened
             if not ws and not softened:

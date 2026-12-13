@@ -108,8 +108,8 @@ class Literals:
             if not v or (v == s and "shown" not in e):
                 continue
             self.rep.setdefault(v, e.get("shown", s))
-            if e.get("kind") in WORDY and len(v) < 8:
-                self.wordy.add(v)                # a short handle or place: "ender" is not in "render"
+            if e.get("kind") in WORDY:
+                self.wordy.add(v)                # a handle or place is a whole word: "ender" is not in "render", the cut-off title "Hugging Fac" not in "Hugging Face"
             if e.get("kind") == "secret":
                 for lit, rep in variants(v, s):
                     self.rep.setdefault(lit, rep)
