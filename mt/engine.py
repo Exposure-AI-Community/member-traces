@@ -274,6 +274,10 @@ def scan():
         add_sure(L, "secret", value, "disk", name=name)
     for (kind, value), (c, name) in sure.items():
         add_sure(L, kind, value, "trace", name=name, hits=c, cache=cache)
+        if kind == "email":                      # the name before the @ is usually their login everywhere else too
+            local = value.split("@")[0]
+            if len(local) >= 6 and local.lower() not in pii.ROLE and local.lower() not in _common() and re.search(r"[A-Za-z]", local):
+                add_sure(L, "handle", local, "trace", name="email name")
     user = os.path.basename(HOME.rstrip("/"))
     if len(user) >= 4 and user.lower() not in GENERIC_USERS:
         add_sure(L, "handle", user, "identity", name="os username")
@@ -761,6 +765,8 @@ def _is_standin(L, value):
         return True
     if L.db.execute("SELECT 1 FROM entity WHERE surrogate=?", (value,)).fetchone():
         return True
+    if not STANDINS:                             # nothing but [redacted] is ever written: "Onur" in a chat is a real Onur
+        return False
     fakes = {_k(r[0]) for r in L.db.execute("SELECT surrogate FROM namepart")}
     parts = [_k(p) for p in re.findall(r"[^\W\d_]{2,}", value)]
     return bool(parts) and all(p in fakes for p in parts)
