@@ -92,18 +92,24 @@ _RUN = re.compile(r"[A-Za-z0-9+/_=\-]{%d,}" % FRAG)
 _RUN_OK = re.compile(r"[A-Za-z0-9+/_=\-]+")
 
 
+WORDY = ("handle", "address", "other")
+
+
 class Literals:
     """entries: [{"value", "surrogate", "kind"}]; kind "secret" also gets variants and fragments."""
 
     def __init__(self, entries):
         self.rep = {}      # literal -> replacement string
         self.frag = {}     # literal -> (value, surrogate, offset)
+        self.wordy = set() # short word-like literals: matched as whole words only
         # longest values first, so a value that contains another wins its own literal
         for e in sorted(entries, key=lambda e: -len(e["value"])):
             v, s = e["value"], e["surrogate"]
             if not v or (v == s and "shown" not in e):
                 continue
             self.rep.setdefault(v, e.get("shown", s))
+            if e.get("kind") in WORDY and len(v) < 8:
+                self.wordy.add(v)                # a short handle or place: "ender" is not in "render"
             if e.get("kind") == "secret":
                 for lit, rep in variants(v, s):
                     self.rep.setdefault(lit, rep)
@@ -146,6 +152,8 @@ class Literals:
         out, pos, n = [], 0, 0
         for a, b, lit in self._hits(text):
             if a < pos or a == b:
+                continue
+            if lit in self.wordy and ((a and text[a - 1].isalpha() and lit[0].isalpha()) or (b < len(text) and text[b].isalpha() and lit[-1].isalpha())):
                 continue
             if lit in self.rep:
                 rep = self.rep[lit]

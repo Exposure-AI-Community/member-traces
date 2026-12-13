@@ -17,7 +17,7 @@ from multiprocessing import Pool
 
 from . import pii, secrets
 from .ledger import Ledger
-from .match import Literals, variants
+from .match import WORDY, Literals, variants
 from .readers import all_readers
 from .readers.base import leaves
 
@@ -555,7 +555,7 @@ def verify():
     L = ledger()
     ents = L.entities()
     surr = {e["surrogate"] for e in ents} | {REDACTED}
-    needles = {}
+    needles, wordy = {}, set()
     for e in ents:
         if e["kind"] == "person":
             continue
@@ -567,6 +567,8 @@ def verify():
             for x in {f, j}:
                 if len(x) >= 6 and x not in surr:
                     needles[x] = e["id"]
+                    if e["kind"] in WORDY and len(e["value"]) < 8:
+                        wordy.add(x)
     left, examples = Counter(), {}
     # 1) plain fixed-string search with grep: a different code path from the replacer
     fd, nf = tempfile.mkstemp(dir=MT_HOME, suffix=".needles")
@@ -582,6 +584,8 @@ def verify():
                 # grep sees the raw file: "\n01J..." there is a line break then an ID, and 307 inside 0.01507307 is
                 # not the ID 307. Count the hits again as whole values: no escape before, no digit run around.
                 def whole(n):
+                    if n in wordy:               # the replacer takes a short handle as a whole word only, so do we
+                        return "(?<![^\\W\\d_])" + re.escape(n) + "(?![^\\W\\d_])"
                     return ("(?<![0-9])" if n[0].isdigit() else "(?<!\\\\)" if n[0] in "ntrbfu" else "") + re.escape(n) + ("(?![0-9])" if n[-1].isdigit() else "")
                 p = subprocess.run(["grep", "-rhoP", "|".join(whole(n) for n in hits), OUT], capture_output=True)
                 if p.returncode < 2:
