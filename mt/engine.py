@@ -584,9 +584,11 @@ def verify():
                 # grep sees the raw file: "\n01J..." there is a line break then an ID, and 307 inside 0.01507307 is
                 # not the ID 307. Count the hits again as whole values: no escape before, no digit run around.
                 def whole(n):
-                    if n in wordy:               # the replacer takes a short handle as a whole word only, so do we
-                        return "(?<![A-Za-z]|[^\\x00-\\x7f])" + re.escape(n) + "(?![A-Za-z]|[^\\x00-\\x7f])"   # any non-ASCII character counts as a letter
-                    return ("(?<![0-9])" if n[0].isdigit() else "(?<!\\\\)" if n[0] in "ntrbfu" else "") + re.escape(n) + ("(?![0-9])" if n[-1].isdigit() else "")
+                    letter = "[A-Za-z]|[^\\x00-\\x7f]"       # any non-ASCII character counts as a letter
+                    w = n in wordy               # the replacer takes a handle or place as a whole word only, so do we
+                    left = "(?<![0-9])" if n[0].isdigit() else "(?<!%s)" % letter if w and n[0].isalpha() else "(?<!\\\\)" if n[0] in "ntrbfu" else ""
+                    right = "(?![0-9])" if n[-1].isdigit() else "(?!%s)" % letter if w and n[-1].isalpha() else ""
+                    return left + re.escape(n) + right
                 p = subprocess.run(["grep", "-rhoP", "|".join(whole(n) for n in hits), OUT], capture_output=True)
                 if p.returncode < 2:
                     hits = Counter(p.stdout.decode("utf-8", "replace").split("\n"))

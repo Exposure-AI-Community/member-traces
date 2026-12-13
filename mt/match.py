@@ -128,7 +128,17 @@ class Literals:
 
     def _hits(self, text):
         """(start, end, literal) of everything found, in text order."""
-        hits = [(m.start(), m.end(), m.group(0)) for m in self.rx.finditer(text)] if self.rx else []
+        hits, pos, wordy = [], 0, self.wordy
+        while self.rx:
+            m = self.rx.search(text, pos)
+            if not m:
+                break
+            a, b, lit = m.start(), m.end(), m.group(0)
+            if lit in wordy and ((a and text[a - 1].isalpha() and lit[0].isalpha()) or (b < len(text) and text[b].isalpha() and lit[-1].isalpha())):
+                pos = a + 1                      # not a whole word: look again one character on, a real value may start inside it
+                continue
+            hits.append((a, b, lit))
+            pos = b if b > a else a + 1
         if self.windows:
             frag, extra = self.frag, []
             for m in _RUN.finditer(text):
@@ -152,8 +162,6 @@ class Literals:
         out, pos, n = [], 0, 0
         for a, b, lit in self._hits(text):
             if a < pos or a == b:
-                continue
-            if lit in self.wordy and ((a and text[a - 1].isalpha() and lit[0].isalpha()) or (b < len(text) and text[b].isalpha() and lit[-1].isalpha())):
                 continue
             if lit in self.rep:
                 rep = self.rep[lit]
