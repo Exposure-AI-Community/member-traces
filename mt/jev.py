@@ -101,15 +101,31 @@ def ask_many(tok, items):
     return [None] * len(items)
 
 
-def decide(answer):
+def decide(answer, keep=KEEP):
     """Verdict from an answer. No answer, or not sure enough that it is harmless: replace."""
     if not answer:
         return "person"
     p = answer.get("probabilities") or {answer.get("choice"): 1.0}
-    if p.get("not_sensitive", 0) >= KEEP:
+    if p.get("not_sensitive", 0) >= keep:
         return "not_sensitive"
     typ = max(SENSITIVE, key=lambda t: p.get(t, 0))
-    return "handle" if typ == "secret" else typ      # these candidates are words, not tokens
+    # these candidates are words: "secret" and "ID number" are the model hedging, and the name matcher
+    # (case, Turkish suffixes, capital-only for dictionary words) is the careful way to replace a word
+    return typ if typ in ("person", "address", "handle") else "person"
+
+
+def _keep_for(value):
+    """How sure "harmless" must be. A lone dictionary word, or a lone word from no name list, is
+    rarely a person: the model's own best guess decides. A listed name or a run of words: 90%."""
+    try:
+        from . import names as N
+        forms, (common, not_names) = N._forms(), N._wordsets()
+    except Exception:
+        return KEEP
+    if " " in value.strip():
+        return KEEP
+    low = value.lower()
+    return 0.5 if (low in common or low in not_names or value not in forms) else KEEP
 
 
 def judge(L, lit, progress=lambda done, total: None):
@@ -130,11 +146,11 @@ def judge(L, lit, progress=lambda done, total: None):
 
     if tok:                                           # batches through Exposure
         chunks = [asked[i:i + BATCH] for i in range(0, len(asked), BATCH)]
-        work = lambda ch: [(r, decide(a)) for r, a in zip(ch, ask_many(tok, [item(r) for r in ch]))]
+        work = lambda ch: [(r, decide(a, _keep_for(r["value"]))) for r, a in zip(ch, ask_many(tok, [item(r) for r in ch]))]
         threads = 6
     else:                                             # one string a call, straight to the model
         chunks = [[r] for r in asked]
-        work = lambda ch: [(ch[0], decide(ask(k, **{"value": item(ch[0])["string"], "context": item(ch[0])["context"]})))]
+        work = lambda ch: [(ch[0], decide(ask(k, **{"value": item(ch[0])["string"], "context": item(ch[0])["context"]}), _keep_for(ch[0]["value"])))]
         threads = THREADS
     done = 0
     with ThreadPoolExecutor(threads) as ex:

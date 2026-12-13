@@ -1,7 +1,7 @@
 {
   "name": "member-traces",
   "displayName": "Member Traces",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Anonymize your own coding-agent transcripts on your machine and donate them. A local engine replaces every secret, name, address and ID; your Claude only judges candidate strings. Nothing is uploaded without your click.",
   "author": {
     "name": "Exposure AI Community",
