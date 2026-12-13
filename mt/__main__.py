@@ -28,20 +28,27 @@ def main(argv):
                 print("Sign in first:  python3 %s login" % sys.argv[0])
                 return 1
             c = engine.scan()
-            print("Found: %s. Judged %s strings in %s s." % (c.get("entities"), c.get("judge", {}).get("judged", 0), c.get("judge", {}).get("seconds", "?")))
             a = engine.apply()
             v = engine.verify()
             rep = api.report()
-            print("\nAnonymized copy: %s (%d files)\nReport: %s" % (rep["out_dir"], a.get("files", 0), rep["html"]))
+            found = c.get("entities") or {}
+            j = c.get("judge") or {}
+            people = (j.get("verdicts") or {}).get("person", 0)
+            print("\n  Found and replaced with [redacted]:")
+            print("    %s secrets, %s emails, %s phone numbers, %s names" % tuple("{:,}".format(n) for n in (found.get("secret", 0), found.get("email", 0), found.get("phone", 0), people)))
+            print("  Anonymized copy   %s  (%s chats)" % (rep["out_dir"], "{:,}".format(a.get("files", 0))))
+            print("  Report            %s" % rep["html"])
             if not v["ok"]:
-                print("Verification did not pass (%s). Nothing is uploaded." % v["leftovers"])
+                print("\n  Verification did not pass (%s). Nothing is uploaded." % v["leftovers"])
                 return 1
             if rep["rotate"]:
-                print("Rotate these, they appeared in your chats: " + ", ".join(r["name"] for r in rep["rotate"][:20]))
-            if "--yes" not in argv and input("Verification passed. Upload the anonymized copy to Exposure? [y/N] ").strip().lower() != "y":
-                print("Nothing was sent.")
+                print("  Rotate these keys, they appeared in your chats: " + ", ".join(r["name"] for r in rep["rotate"][:12]))
+            if "--yes" not in argv and input("\n  Verification passed. Upload the anonymized copy to Exposure? [y/N] ").strip().lower() != "y":
+                print("  Nothing was sent.")
                 return 0
-            out = api.upload(None, None)
+            up = api.upload(None, None)
+            print("  \033[32m✓\033[0m Uploaded %s. Thank you." % ("%.1f MB" % (up["bytes"] / 1e6)) if up.get("uploaded") else "  Upload failed: %s" % up.get("reason"))
+            return 0 if up.get("uploaded") else 1
         elif cmd == "status":
             out = api.status()
         elif cmd == "report":

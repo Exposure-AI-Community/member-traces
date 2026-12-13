@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
+import multiprocessing
 from multiprocessing import Pool
 
 from . import pii, secrets
@@ -59,17 +60,41 @@ def get_status():
         return {"phase": "new", "progress": None, "error": None}
 
 
+_LABEL = {"scan": "Reading your chats", "judge": "Judging names", "apply": "Redacting", "verify": "Checking the copy"}
+
+
+def _progress(step, done, total):
+    """One line that updates in place on a terminal; plain `progress step n/total` lines in a log."""
+    if sys.stdout.isatty():
+        end = done >= total
+        sys.stdout.write("\r  %s %-20s %s%s" % ("\033[32m✓\033[0m" if end else "\033[2m◌\033[0m", _LABEL[step], ("{:,}".format(total) if end else "{:,} / {:,}".format(done, total)), "\033[K\n" if end else "\033[K"))
+        sys.stdout.flush()
+    else:
+        print("progress %s %d/%d" % (step, done, total), flush=True)
+
+
 def _workers():
-    """Worker processes: most cores, but never more than the free memory carries (about 1.5 GB each),
-    and at low priority. A run with 12 workers on a 15 GB laptop got the person's browser killed."""
-    n = max(1, min(12, (os.cpu_count() or 2) - 2))
+    """Worker processes. The whole tool is meant to stay under about 1 GB: the shared matcher plus
+    roughly 100 MB of private memory a worker, so at most 6, fewer when memory is short. (A run with
+    12 workers that each built their own matcher got a 15 GB laptop's browser killed.)"""
+    n = max(1, min(6, (os.cpu_count() or 2) - 2))
     try:
         with open("/proc/meminfo") as fh:
             free_gb = next(int(line.split()[1]) for line in fh if line.startswith("MemAvailable")) / 1e6
-        n = max(1, min(n, int(free_gb / 1.5)))
+        n = max(1, min(n, int(free_gb / 0.5)))
     except (OSError, StopIteration, ValueError):
-        n = min(n, 4)                            # no reading (macOS, Windows): stay small
+        pass
     return n
+
+
+def _shared_pool(init, snap):
+    """A pool whose workers share the matcher instead of each building its own (750 MB apiece on a
+    big ledger). Where the system can fork, the parent builds it once and the workers inherit the
+    pages; elsewhere each worker builds it, so there are fewer of them."""
+    if "fork" in multiprocessing.get_all_start_methods():
+        init(snap)
+        return multiprocessing.get_context("fork").Pool(_workers(), initializer=_polite)
+    return Pool(min(2, _workers()), initializer=init, initargs=(snap,))
 
 
 def _polite():
@@ -240,7 +265,7 @@ def scan():
             cwds |= res.get("cwds", set())
             if i % 20 == 0 or i == len(srcs):
                 set_status(progress={"done": i, "total": len(srcs), "note": "reading sessions"})
-                print("progress scan %d/%d sessions" % (i, len(srcs)), flush=True)
+                _progress("scan", i, len(srcs))
     set_status(progress={"done": len(srcs), "total": len(srcs), "note": "writing ledger"})
     L = ledger()
     cache = {}
@@ -317,8 +342,10 @@ def _snapshot(L):
         if e["kind"] == "person" and N is not None:
             continue
         d = {"value": e["value"], "surrogate": e["surrogate"], "kind": e["kind"]}
+        if e["kind"] == "secret" and e["source"] == "jev":
+            d["kind"] = "token"                  # replaced as a precaution, not a known credential: the string itself is enough
         if not STANDINS:
-            if e["kind"] == "secret":
+            if d["kind"] == "secret":
                 d["shown"] = REDACTED            # the whole secret reads [redacted]; encoded copies and fragments still get same-length noise
             else:
                 d["surrogate"] = REDACTED
@@ -430,7 +457,7 @@ def apply():
     srcs = _sources()
     tot, samples, errors = Counter(), [], []
     try:
-        with Pool(_workers(), initializer=_init, initargs=(snap,)) as pool:
+        with _shared_pool(_init, snap) as pool:
             for i, res in enumerate(pool.imap_unordered(_apply_source, srcs, chunksize=2), 1):
                 if res.get("error"):
                     errors.append(res["error"])
@@ -440,7 +467,7 @@ def apply():
                         tot[k] += v
                 if i % 20 == 0 or i == len(srcs):
                     set_status(progress={"done": i, "total": len(srcs), "note": "writing anonymized copy"})
-                    print("progress apply %d/%d sessions" % (i, len(srcs)), flush=True)
+                    _progress("apply", i, len(srcs))
     finally:
         os.unlink(snap)
     L.db.execute("DELETE FROM chunk WHERE queue='audit'")
@@ -567,14 +594,14 @@ def verify():
                    "cleared": [c[0] for c in cands if c[1] == "not_sensitive"],
                    "orig": [c[0] for c in cands] + [e["value"] for e in ents]}, fh)
     try:
-        with Pool(_workers(), initializer=_init_verify, initargs=(snap,)) as pool:
+        with _shared_pool(_init_verify, snap) as pool:
             for i, (l, ex) in enumerate(pool.imap_unordered(_verify_file, files, chunksize=4), 1):
                 left.update(l)
                 for k, v in ex.items():
                     examples.setdefault(k, v)
                 if i % 40 == 0 or i == len(files):
                     set_status(progress={"done": i, "total": len(files), "note": "re-running detectors on the copy"})
-                    print("progress verify %d/%d files" % (i, len(files)), flush=True)
+                    _progress("verify", i, len(files))
     finally:
         os.unlink(snap)
     # a pattern hit that the scan never saw in the originals was made by a replacement (half of it is stand-in):
@@ -758,7 +785,7 @@ def judge():
 
     def prog(done, total):
         set_status(progress={"done": done, "total": total, "note": "decision model judging strings"})
-        print("progress judge %d/%d" % (done, total), flush=True)
+        _progress("judge", done, total)
 
     t = time.time()
     counts, verdicts = jev.judge(L, lit, prog)

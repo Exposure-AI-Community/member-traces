@@ -101,7 +101,7 @@ class Literals:
         # longest values first, so a value that contains another wins its own literal
         for e in sorted(entries, key=lambda e: -len(e["value"])):
             v, s = e["value"], e["surrogate"]
-            if not v or v == s:
+            if not v or (v == s and "shown" not in e):
                 continue
             self.rep.setdefault(v, e.get("shown", s))
             if e.get("kind") == "secret":

@@ -41,12 +41,16 @@ export function header(out, text, { animate }) {
   let below = 0, theta = 0, timer = null;
   out.write(draw(0).join('\n') + '\n');
   const tick = () => {
-    if (below + H + 1 >= (out.rows || 24)) return stop();      // the star scrolled away: leave it be
+    if (below + H + 1 >= (out.rows || 24)) { if (timer) { clearInterval(timer); timer = null; } return; }   // the star scrolled away: leave it be
     theta += 0.16;
     const up = below + H;
     out.write(`\x1b[s\x1b[${up}A\r` + draw(theta).map((l) => l + '\x1b[K').join('\n') + '\x1b[u');
   };
-  const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
+  const stop = () => {
+    if (!timer) return;
+    clearInterval(timer); timer = null;
+    theta = -0.16; tick();                                     // come to rest facing forward, never edge-on
+  };
   return {
     line(s = '') { out.write(s + '\n'); below += String(s).split('\n').length; },
     spin() { if (animate && !timer) timer = setInterval(tick, 70); },
