@@ -17,7 +17,8 @@ npx -y github:Exposure-AI-Community/member-traces run
 ## What happens
 
 1. **Scan** (on your computer): every session of Claude Code, Codex, Cursor, Antigravity, OpenCode,
-   Gemini CLI, Copilot CLI, Cline, Droid, Pi and T3 Code is read. Secrets, emails, phone numbers and
+   Gemini CLI, Copilot CLI, Cline, Roo Code, Kilo Code, Droid, Pi, T3 Code, Hermes, Goose, Aider,
+   OpenHands, Amp, Crush, Qwen Code, Zed, Continue, Kiro and Windsurf is read. Secrets, emails, phone numbers and
    IDs are found by rule.
 2. **Judge**: name-like words, with one line of context each, are sent to Exposure, where a decision
    model says whether each is a person, an address or harmless. It writes no text and nothing is stored.
