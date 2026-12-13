@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { agents, which } from './config.mjs';
+import { header } from './star.mjs';
 
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PKG = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8'));
@@ -18,7 +19,21 @@ const WIN = process.platform === 'win32';
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
 const paint = (code) => (s) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
 const bold = paint(1), dim = paint(2), green = paint(32), red = paint(31), yellow = paint(33);
-const say = (s = '') => process.stdout.write(s + '\n');
+// Lines go through the header once it is up, so its star knows how far below it they are.
+let head = null;
+const say = (s = '') => (head ? head.line(s) : process.stdout.write(s + '\n'));
+const BAR = (left, right) => {
+  const w = Math.min(process.stdout.columns || 80, 100), gap = Math.max(1, w - left.length - right.length - 2);
+  const text = ` ${left}${' '.repeat(gap)}${right} `;
+  return color ? `\x1b[48;2;3;57;166m\x1b[1;97m${text}\x1b[0m` : text;
+};
+/** The banner and the turning star. Animated only on a real terminal. */
+function banner(sub) {
+  process.stdout.write(BAR(`Exposure Traces v${PKG.version}`, 'exposureai.org') + '\n\n');
+  head = header(process.stdout, ['', bold('Exposure Traces'), dim(sub), '', dim('Your chats are anonymized on this computer.'), dim('Only the anonymized copy is uploaded.')], { animate: color && process.stdin.isTTY !== false });
+  head.line();
+  return head;
+}
 
 const mtHome = () => process.env.MT_HOME || path.join(os.homedir(), '.local', 'share', 'member-traces');
 const tokenFile = () => path.join(mtHome(), 'token');
@@ -198,6 +213,7 @@ async function signIn() {
   server.closeAllConnections?.();
 
   if (!token) {
+    head?.stop();                               // a prompt is coming: nothing may redraw above it
     // No port in this link: the page then shows the token to copy instead of sending it to a listener.
     say(`  Open this link on any device where you are signed in, press Connect, copy the token it shows, and paste it here:\n  ${api}/traces/connect?state=${state}`);
     const typed = await readSecret('  Token (hidden): ');
@@ -212,8 +228,9 @@ async function signIn() {
 // ---------------------------------------------------------------- commands
 
 async function add() {
-  say(bold(`Exposure Traces v${PKG.version}`));
-  say(`Step 1 of 2 · Coding agents`);
+  await banner('Install wizard').intro(900);
+  head.stop();                                  // installing blocks the terminal; the star turns again while we wait for the browser
+  say(bold(yellow('Step 1 of 2')) + ' · Coding agents');
   const python = needPython();
   copyApp();
   const failed = [];
@@ -236,7 +253,8 @@ async function add() {
   for (const a of failed) say(`\n  To add it to ${a.name} by hand, put this in ${a.snippet().replace(/\n/g, '\n    ')}`);
 
   say();
-  say('Step 2 of 2 · Sign in (opens your browser)');
+  say(bold(yellow('Step 2 of 2')) + ' · Sign in (opens your browser)');
+  head.spin();
   let signed = fs.existsSync(tokenFile());
   if (signed) say(`  ${green('✓')} Already signed in`);
   else {
@@ -248,6 +266,7 @@ async function add() {
   if (n) say(`Open one and try a prompt like:\n  ▸ Donate my coding-agent traces to Exposure`);
   say(`${n ? 'Or' : 'To'} donate from a terminal, run: ${NPX} run`);
   say(`To remove it, run: ${NPX} remove`);
+  head.stop();
 }
 
 function remove(all) {
@@ -269,8 +288,9 @@ function remove(all) {
 }
 
 async function login() {
-  say(bold(`Exposure Traces v${PKG.version}`) + '\nSign in (opens your browser)');
+  banner('Sign in (opens your browser)').spin();
   const ok = await signIn();
+  head.stop();
   say(ok ? `  ${green('✓')} Signed in` : `  ${red('✗')} Not signed in`);
   return ok ? 0 : 1;
 }
