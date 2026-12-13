@@ -30,7 +30,7 @@ const BAR = (left, right) => {
 /** The banner and the turning star. Animated only on a real terminal. */
 function banner(sub) {
   process.stdout.write(BAR(`Exposure Traces v${PKG.version}`, 'exposureai.org') + '\n\n');
-  head = header(process.stdout, ['', bold('Exposure Traces'), dim(sub), '', dim('Your chats are anonymized on this computer.'), dim('Only the anonymized copy is uploaded.')], { animate: color && process.stdin.isTTY !== false });
+  head = header(process.stdout, ['', bold('Exposure Traces'), dim(sub), '', dim('Your chats are anonymized on this computer.'), dim('Only the anonymized copy is uploaded, for members who gave theirs.')], { animate: color && process.stdin.isTTY !== false });
   head.line();
   return head;
 }
@@ -363,7 +363,11 @@ async function run() {
   say(dim(`  Report           ${result.report}`));
   if (result.rotate.length) say(yellow(`  Rotate these keys, they appeared in your chats: ${result.rotate.join(', ')}`));
   if (!result.ok) { say(red(`  The check did not pass (${result.leftovers} left). Nothing was uploaded.`)); return 1; }
-  if (uploaded?.uploaded) { say(`\n  ${green('✓')} ${bold(`Uploaded ${n(result.chats)} chats`)} (${(uploaded.bytes / 1e6).toFixed(1)} MB). Thank you.`); return 0; }
+  if (uploaded?.uploaded) { say(`\n  ${green('✓')} ${bold(`Uploaded ${n(result.chats)} chats`)} (${(uploaded.bytes / 1e6).toFixed(1)} MB). Thank you.`);
+    const link = `${(process.env.MT_API || 'https://exposureai.org').replace(/\/+$/, '')}/members/dashboard?section=traces`;
+    say(`\n  The other members' traces are now open to you:\n  ${color ? `\x1b]8;;${link}\x1b\\${bold(paint('4;38;2;130;173;243')(link))}\x1b]8;;\x1b\\` : link}`);
+    return 0;
+  }
   say(red(`  Upload failed: ${uploaded?.reason || errText.trim().split('\n').pop() || 'no answer'}`));
   return 1;
 }
