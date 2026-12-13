@@ -1,4 +1,4 @@
-"""python3 -m mt <scan|apply|verify|status|report|next QUEUE [N]|submit|upload [--url URL] [--label NAME]>"""
+"""python3 -m mt <scan|judge|apply|verify|status|report|next QUEUE [N]|submit|upload [--url URL] [--label NAME]>"""
 import json
 import sys
 
@@ -8,7 +8,7 @@ from . import api, engine
 def main(argv):
     cmd = argv[0] if argv else "status"
     try:
-        if cmd in ("scan", "apply", "verify"):
+        if cmd in ("scan", "apply", "verify", "judge"):
             out = getattr(engine, cmd)()
         elif cmd == "status":
             out = api.status()

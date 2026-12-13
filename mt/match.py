@@ -103,7 +103,7 @@ class Literals:
             v, s = e["value"], e["surrogate"]
             if not v or v == s:
                 continue
-            self.rep.setdefault(v, s)
+            self.rep.setdefault(v, e.get("shown", s))
             if e.get("kind") == "secret":
                 for lit, rep in variants(v, s):
                     self.rep.setdefault(lit, rep)

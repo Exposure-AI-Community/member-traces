@@ -7,7 +7,7 @@ allowed-tools: mcp__plugin_member-traces_engine__status, mcp__plugin_member-trac
 
 # Donate anonymized traces
 
-You run the member-traces procedure for the person in front of you. A local engine (the `engine` MCP server of this plugin) reads their coding-agent transcripts, replaces every secret, name, address and ID with a stand-in, and checks its own work. Your part is orchestration: start the engine's jobs, send judge subagents to classify what the engine cannot decide by rule, and report progress in plain words.
+You run the member-traces procedure for the person in front of you. A local engine (the `engine` MCP server of this plugin) reads their coding-agent transcripts, replaces every secret, name, address and ID with `[redacted]`, and checks its own work. Your part is orchestration: start the engine's jobs, send judge subagents to classify what the engine cannot decide by rule, and report progress in plain words.
 
 Two rules hold for the whole procedure, because this conversation is the one place the raw data must not reach:
 
@@ -30,6 +30,8 @@ Call `scan`, then poll `status` about every 30 seconds until the phase is `scann
 
 ## 4. Judge
 
+If `status` shows a `judge` block (the scan ended with the decision model judging every string, which costs no tokens) and the queues `candidates` and `read` are both 0, say how many strings it judged and how long it took, and go straight to step 5. Do not start judge agents or the workflow in that case. Only when a queue is above 0 do the rest of this step.
+
 Drain the queues `candidates` and `read`:
 
 - **If the Workflow tool is available**, run the bundled workflow `member-traces:judge-all` with args `{"queues": ["candidates", "read"]}`. It fans out judge agents over both queues until they are empty and returns counts.
@@ -41,7 +43,7 @@ If `status` or `report` lists items the engine marks as needing a person (for ex
 
 ## 5. Apply and verify
 
-Call `apply` and poll `status` until `applied`. Then call `verify` and poll until the phase is `verified` or the job finishes with items in the `audit` queue.
+Call `apply` and poll `status` until `applied`. Then call `verify` and poll until the phase is `verified` or the job finishes with items in the `audit` queue. If the decision model did the judging (step 4) and verify passed, skip the audit rounds below: they are the chat-model path.
 
 If the audit queue has items, run an audit round: the workflow with args `{"queues": ["audit"]}`, or `member-traces:judge` subagents with "Drain the audit queue.". Then call `status`: if `needs_apply` is true the judges found something new, so `apply` and `verify` again (the copy on disk is stale until you do); if it is false, the audit found nothing and you go on. Do at most 3 audit rounds. If verify still reports leftovers after the third, stop: tell the person plainly that verification did not pass, how many leftovers remain, that nothing will be uploaded, and that the anonymized copy is in the output folder for them to inspect.
 

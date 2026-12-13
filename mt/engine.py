@@ -84,6 +84,13 @@ def _ctx(text, a, b, pad=70):
     return text[max(0, a - pad):b + pad].replace("\n", " ")
 
 
+_CAPWORD = re.compile(r"(?<=[a-zçğıöşü,;] )([A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,})\b")
+
+
+def _common():
+    return N._wordsets()[0] | N._wordsets()[1] if N is not None else frozenset()
+
+
 def _scan_source(arg):
     rname, rel, path = arg
     from .readers.base import Source
@@ -139,6 +146,10 @@ def _scan_source(arg):
                 if N is not None:
                     for v, a, b in N.name_candidates(text):
                         note("name", v, _ctx(text, a, b), is_h)
+                    if is_h:                     # what the person typed: any capitalised word mid-sentence that is no dictionary word
+                        for m in _CAPWORD.finditer(text):
+                            if m.group(1).lower() not in _common():
+                                note("name", m.group(1), _ctx(text, m.start(1), m.end(1)), 1)
     except Exception as e:                       # one unreadable file must not stop the run
         return {"error": "%s: %s" % (rel, e), "records": n}
     return {"records": n, "sure": sure, "cand": cand, "human": human, "cwds": cwds}
@@ -264,6 +275,10 @@ def scan():
     L.meta("scan_errors", errors[:50])
     L.close()
     set_status(phase="scanned", progress=None, counts=counts)
+    from . import jev
+    if jev.key() and os.environ.get("MT_JUDGE") != "chat":
+        counts["judge"] = judge()
+        counts["queues"] = counts["judge"]["queues"]
     return counts
 
 
@@ -275,18 +290,28 @@ _MARK = re.compile("\ue000(\\d+)\ue001")
 _MEMO = {}
 
 
+REDACTED = "[redacted]"
+STANDINS = os.environ.get("MT_STYLE") == "standin"      # default: sensitive words become [redacted]; "standin" writes made-up look-alikes
+
+
 def _snapshot(L):
     ents = L.entities()
     lit = []
     for e in ents:
         if e["kind"] == "person" and N is not None:
             continue
-        lit.append({"value": e["value"], "surrogate": e["surrogate"], "kind": e["kind"]})
+        d = {"value": e["value"], "surrogate": e["surrogate"], "kind": e["kind"]}
+        if not STANDINS:
+            if e["kind"] == "secret":
+                d["shown"] = REDACTED            # the whole secret reads [redacted]; encoded copies and fragments still get same-length noise
+            else:
+                d["surrogate"] = REDACTED
+        lit.append(d)
         if e["kind"] == "handle":
             for f in (str.lower, str.upper, str.capitalize):
                 if f(e["value"]) != e["value"]:
-                    lit.append({"value": f(e["value"]), "surrogate": f(e["surrogate"]), "kind": "handle"})
-    people = [{"value": e["value"], "surrogate": e["surrogate"], "match": e["match"] or "anywhere"} for e in ents if e["kind"] == "person"]
+                    lit.append({"value": f(e["value"]), "surrogate": f(e["surrogate"]) if STANDINS else REDACTED, "kind": "handle"})
+    people = [{"value": e["value"], "surrogate": e["surrogate"] if STANDINS else REDACTED, "match": e["match"] or "anywhere"} for e in ents if e["kind"] == "person"]
     return {"literals": lit, "people": people if N is not None else []}
 
 
@@ -376,7 +401,8 @@ def _apply_source(arg):
 def apply():
     set_status(phase="applying", progress={"done": 0, "total": 0, "note": "building matcher"}, error=None)
     L = ledger()
-    repair_names(L)
+    if STANDINS:
+        repair_names(L)
     fd, snap = tempfile.mkstemp(dir=MT_HOME, suffix=".snap")
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w") as fh:
@@ -479,7 +505,7 @@ def verify():
     set_status(phase="verifying", progress={"done": 0, "total": 0, "note": "searching the copy for every known value"}, error=None)
     L = ledger()
     ents = L.entities()
-    surr = {e["surrogate"] for e in ents}
+    surr = {e["surrogate"] for e in ents} | {REDACTED}
     needles = {}
     for e in ents:
         if e["kind"] == "person":
@@ -675,6 +701,8 @@ def _address_fake(value):
 
 
 def _is_standin(L, value):
+    if REDACTED.strip("[]") in value.lower():
+        return True
     if L.db.execute("SELECT 1 FROM entity WHERE surrogate=?", (value,)).fetchone():
         return True
     fakes = {_k(r[0]) for r in L.db.execute("SELECT surrogate FROM namepart")}
@@ -701,6 +729,34 @@ def _add_verdict(L, value, typ, match=None, source="judge"):
 def needs_apply(L):
     at = L.meta("entities_at_apply")
     return at is not None and at != len(L.entities())
+
+
+def judge():
+    """Decision-model judging of every open candidate: no chat model, no tokens."""
+    from . import jev
+    set_status(phase="judging", progress={"done": 0, "total": 0, "note": "decision model"}, error=None)
+    L = ledger()
+    lit = Literals([{"value": e["value"], "surrogate": e["surrogate"], "kind": e["kind"]} for e in L.entities() if e["kind"] == "secret"])
+
+    def prog(done, total):
+        set_status(progress={"done": done, "total": total, "note": "decision model judging strings"})
+        print("progress judge %d/%d" % (done, total), flush=True)
+
+    t = time.time()
+    counts, verdicts = jev.judge(L, lit, prog)
+    by = Counter()
+    for r, typ in verdicts:
+        match = "capitalized" if typ == "person" and N is not None and N.is_common_word(r["value"]) else None
+        _add_verdict(L, r["value"], typ, match, source="jev")
+        L.db.execute("UPDATE candidate SET verdict=? WHERE id=?", (typ, r["id"]))
+        by[typ] += 1
+    if verdicts:
+        L.db.execute("UPDATE chunk SET done=1 WHERE queue='read'")      # the read pass is the chat-model path
+    counts.update(verdicts=dict(by), seconds=round(time.time() - t), queues=L.remaining())
+    L.meta("judge_counts", counts)
+    L.close()
+    set_status(phase="scanned", progress=None, judge=counts)
+    return counts
 
 
 def next_batch(queue="candidates", n=40):

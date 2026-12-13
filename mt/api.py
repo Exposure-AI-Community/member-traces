@@ -28,7 +28,7 @@ def status():
 
 
 def start(job):
-    if job not in ("scan", "apply", "verify"):
+    if job not in ("scan", "apply", "verify", "judge"):
         return {"started": False, "reason": "unknown job"}
     st = status()
     if st.get("phase") in ("scanning", "applying", "verifying"):
