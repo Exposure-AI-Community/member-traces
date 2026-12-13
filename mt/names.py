@@ -570,6 +570,7 @@ class NameMatcher:
         self.entries = []
         w_keys, c_keys, j_keys, m_keys = {}, {}, {}, {}
         self._entry_words = set()
+        self._full_name_words = set()        # words seen inside a judged full name (Ada Sarp): surely a person's
         for idx, e in enumerate(entries):
             value = unicodedata.normalize("NFC", e["value"].strip())
             surrogate = unicodedata.normalize("NFC", e["surrogate"].strip())
@@ -584,6 +585,8 @@ class NameMatcher:
             for p in fparts:
                 self._entry_words.add(p)
             multi = len(parts) > 1
+            if multi:
+                self._full_name_words.update(fparts)
             if mode == "capitalized":
                 for form in {" ".join(tr_cap(p) for p in parts),
                              " ".join(_ascii(tr_cap(p)) for p in parts), value}:
@@ -704,6 +707,8 @@ class NameMatcher:
         names = _name_keys()[0]
         if end < len(text) and text[end] in ",:":
             return True
+        if re.match(r" [A-ZÇĞİÖŞÜ]\.", text[end:end + 3]):   # Deniz Y.: a surname initial
+            return True
         m = _NAME_LIKE.match(text, end + 1) if end < len(text) and text[end] == " " else None
         if m:
             w = m.group()
@@ -746,7 +751,7 @@ class NameMatcher:
             if not self._person_context(text, s, e) and not self._mid_sentence(text, s, e):
                 if fold(m.group("c")) in _CALENDAR:
                     return None  # in May we ship, 15 Nisan'da: a month needs person evidence
-                if not ca and _sentence_initial(text, s) and not self._person_before(text, s):
+                if not ca and _sentence_initial(text, s) and not self._person_before(text, s) and fold(m.group("c")) not in self._full_name_words:
                     return None
             return idx, s, e, ca, False
         g = "m" if m.group("m") is not None else "j"
