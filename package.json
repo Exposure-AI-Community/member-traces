@@ -1,6 +1,6 @@
 {
   "name": "exposure-traces",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Anonymize your own coding-agent transcripts on your machine and donate them to Exposure. This package is the install wizard: npx -y github:Exposure-AI-Community/member-traces",
   "type": "module",
   "bin": {
