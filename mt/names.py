@@ -559,6 +559,12 @@ _ADDRESS_WORDS = frozenset(fold(w) for w in (
     "sor söyle sevgili merhaba selam teşekkürler sağol").split())
 
 
+_CALENDAR = {fold(w) for w in ("may march april june august january february july september october november december "
+                                "monday tuesday wednesday thursday friday saturday sunday "
+                                "ocak şubat mart nisan mayıs haziran temmuz ağustos eylül ekim kasım aralık "
+                                "pazartesi salı çarşamba perşembe cuma cumartesi pazar").split()}
+
+
 class NameMatcher:
     def __init__(self, entries):
         self.entries = []
@@ -673,6 +679,22 @@ class NameMatcher:
         w = fold(text[j + 1:i + 1])
         return w in _ADDRESS_WORDS or w in _TITLES or w in self._entry_words
 
+    def _mid_sentence(self, text, start, end):
+        """A capital letter where no sentence starts is a name: `ask Sarp`, `"Sarp"`. At a sentence
+        start it proves nothing (Can you, Deniz is calm), and a month or weekday is never a person."""
+        if fold(text[start:end]) in _CALENDAR:
+            return False
+        if text[end:end + 2] in ("'s", "\u2019s"):       # Onur's: a possessive is a person wherever it stands
+            return True
+        j = start - 1
+        while j >= 0 and text[j] in " \t":
+            j -= 1
+        if j < 0 or text[j] in ".!?\n\r:;-*#>|([{":
+            return False                         # first word of a sentence, line, list item or heading
+        if text[j] in "\"'\u201c\u2018`":          # opens a quote: "Can I?" is a sentence, "Sarp" alone is a label
+            return text[end:end + 3].lstrip("\\")[:1] in ("\"", "'", "\u201d", "\u2019", "`")
+        return True
+
     def _person_context(self, text, start, end):
         """Something next to a capitalized match marks it as a person: a comma or colon after it
         (Can, bakar mısın), a following judged name, list name or honorific (Can Yılmaz, Deniz
@@ -721,7 +743,7 @@ class NameMatcher:
                 return None
             s, e = m.start("c"), m.end("c")
             ca = m.group("ca") or ""
-            if not self._person_context(text, s, e):
+            if not self._person_context(text, s, e) and not self._mid_sentence(text, s, e):
                 if fold(m.group("c")) in _CALENDAR:
                     return None  # in May we ship, 15 Nisan'da: a month needs person evidence
                 if not ca and _sentence_initial(text, s) and not self._person_before(text, s):
