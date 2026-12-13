@@ -1,4 +1,4 @@
-"""python3 -m mt <scan|judge|apply|verify|status|report|next QUEUE [N]|submit|upload [--url URL] [--label NAME]>"""
+"""python3 -m mt <login|scan|judge|apply|verify|status|report|next QUEUE [N]|submit|upload [--url URL] [--label NAME]>"""
 import json
 import sys
 
@@ -10,6 +10,18 @@ def main(argv):
     try:
         if cmd in ("scan", "apply", "verify", "judge"):
             out = getattr(engine, cmd)()
+        elif cmd == "login":                     # typed in a terminal, never pasted into a chat
+            import getpass
+            import os
+            tok = getpass.getpass("Exposure API token (exp_live_...): ").strip()
+            if not tok.startswith("exp_live_"):
+                print("That is not an Exposure token. Make one on exposureai.org: Members, Dashboard, API tokens.")
+                return 1
+            path = engine._state("token")
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            os.write(fd, tok.encode())
+            os.close(fd)
+            out = {"saved": path}
         elif cmd == "status":
             out = api.status()
         elif cmd == "report":

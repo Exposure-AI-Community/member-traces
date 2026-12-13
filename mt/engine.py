@@ -276,7 +276,7 @@ def scan():
     L.close()
     set_status(phase="scanned", progress=None, counts=counts)
     from . import jev
-    if jev.key() and os.environ.get("MT_JUDGE") != "chat":
+    if jev.available() and os.environ.get("MT_JUDGE") != "chat":
         counts["judge"] = judge()
         counts["queues"] = counts["judge"]["queues"]
     return counts
@@ -847,7 +847,14 @@ def upload(url=None, label=None):
         return {"uploaded": False, "bytes": 0, "where": "", "reason": "not verified yet: run verify until nothing is left"}
     url = url or os.environ.get("MT_UPLOAD_URL")
     if not url:
-        return {"uploaded": False, "bytes": 0, "where": "", "reason": "no upload address: pass --url or set MT_UPLOAD_URL"}
+        from . import jev
+        tok = jev.token()
+        if not tok:
+            return {"uploaded": False, "bytes": 0, "where": "", "reason": "no upload address: run  login  with your exp_live_ token, or pass --url"}
+        try:
+            url = jev._post(jev.API + "/api/traces/upload-url", tok, {})["url"]      # a one-hour address under the member's own id
+        except Exception as e:
+            return {"uploaded": False, "bytes": 0, "where": "", "reason": "Exposure gave no upload address: %s" % e}
     tgz = _state("upload.tar.gz")
     with open(os.path.join(OUT, "manifest.json"), "w") as fh:
         json.dump({"label": label, "made": time.time(), "tool": "member-traces", "verify": st.get("verify"), "apply": st.get("apply")}, fh)

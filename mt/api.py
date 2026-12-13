@@ -13,6 +13,9 @@ def status():
         st["queues"] = L.remaining()
         st["counts"] = L.meta("scan_counts") or {}
         st["needs_apply"] = engine.needs_apply(L)
+        from . import jev
+        st["token"] = jev.available()
+        st["login"] = "python3 %s login" % os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cli.py")
         L.close()
     except Exception as e:
         st.setdefault("queues", {"candidates": 0, "read": 0, "audit": 0})

@@ -2,4 +2,4 @@
 
 Plain Python 3.9+, standard library only. Nothing here talks to the network except `mt.upload`.
 """
-__version__ = "0.1.3"
+__version__ = "0.2.0"

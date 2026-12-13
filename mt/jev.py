@@ -9,10 +9,13 @@ What is sent: the string and one line of context, with known secrets already rep
 anything that looks like a credential or an ID number. Those are replaced without asking, because a
 random-looking token loses nothing by becoming another random-looking token.
 
-Key: MT_JUDGE_KEY or TYPESAFE_API_KEY, else ~/.config/typesafe/key. MT_JUDGE_URL overrides the address."""
+Members reach it through Exposure with their own exp_live_ token (`login` stores it); the model key
+stays on Exposure's server. Whoever holds a model key (MT_JUDGE_KEY, TYPESAFE_API_KEY or
+~/.config/typesafe/key) is asked directly instead."""
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -33,7 +36,27 @@ QUESTION = {"kind": {
     }}}
 
 
+API = (os.environ.get("MT_API") or "https://exposureai.org").rstrip("/")
+BATCH = 64
+
+
+def _home():
+    return os.environ.get("MT_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share", "member-traces")
+
+
+def token():
+    """The member's own Exposure token (exp_live_...): MT_TOKEN, else the file `login` wrote."""
+    t = os.environ.get("MT_TOKEN")
+    if not t:
+        try:
+            t = open(os.path.join(_home(), "token")).read()
+        except OSError:
+            t = ""
+    return t.strip() or None
+
+
 def key():
+    """A direct decision-model key, for whoever has one. Members use `token()` instead."""
     k = os.environ.get("MT_JUDGE_KEY") or os.environ.get("TYPESAFE_API_KEY")
     if not k:
         try:
@@ -43,17 +66,39 @@ def key():
     return k.strip() or None
 
 
+def available():
+    return bool(token() or key())
+
+
+def _post(url, bearer, payload, timeout=60):
+    req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode(),
+                                 headers={"Authorization": "Bearer " + bearer, "Content-Type": "application/json", "User-Agent": "member-traces"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
 def ask(k, value, context):
-    """The model's answer {"choice", "probabilities"}, or None after three failed tries."""
-    body = json.dumps({"model": "jev-latest", "state": json.dumps({"string": value, "context": context}, ensure_ascii=False), "questions": QUESTION}).encode()
-    req = urllib.request.Request(URL, data=body, headers={"Authorization": "Bearer " + k, "Content-Type": "application/json", "User-Agent": "member-traces"})
+    """Direct: the model's answer {"choice", "probabilities"}, or None after three failed tries."""
     for i in range(3):
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                return json.load(r)["answers"]["kind"]
+            return _post(URL, k, {"model": "jev-latest", "state": json.dumps({"string": value, "context": context}, ensure_ascii=False), "questions": QUESTION}, 20)["answers"]["kind"]
         except Exception:
             time.sleep(1 + 2 * i)
     return None
+
+
+def ask_many(tok, items):
+    """Through Exposure with the member's token: [{"string", "context"}] in, one answer (or None) each."""
+    for i in range(4):
+        try:
+            return _post(API + "/api/traces/judge", tok, {"items": items})["answers"]
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise RuntimeError("Exposure refused the token (HTTP %d): run  login  again with a valid exp_live_ token" % e.code)
+            time.sleep(float(e.headers.get("Retry-After") or 2) if e.code == 429 else 1 + 2 * i)
+        except Exception:
+            time.sleep(1 + 2 * i)
+    return [None] * len(items)
 
 
 def decide(answer):
@@ -70,22 +115,32 @@ def decide(answer):
 def judge(L, lit, progress=lambda done, total: None):
     """Give every open candidate a verdict. `lit` masks known secrets in the context line.
     Returns counts. The caller turns verdicts into ledger entries."""
-    k = key()
+    tok, k = token(), key()
     rows = [dict(r) for r in L.db.execute("SELECT id, hint, value, contexts FROM candidate WHERE verdict IS NULL")]
     out, asked = [], [r for r in rows if r["hint"] in ("name", "phrase")]
     for r in rows:
         if r["hint"] not in ("name", "phrase"):      # credential- or ID-shaped: never sent anywhere, always replaced
             out.append((r, "secret" if r["hint"] == "secret" else "other_pii"))
-    if asked and not k:
-        return {"judged": 0, "reason": "no decision-model key"}, []
+    if asked and not (tok or k):
+        return {"judged": 0, "reason": "no token: run  login  first"}, []
 
-    def one(r):
+    def item(r):
         ctx = json.loads(r["contexts"] or "[]")
-        return r, decide(ask(k, r["value"], lit.sub(ctx[0])[0][:200] if ctx else None))
+        return {"string": r["value"], "context": lit.sub(ctx[0])[0][:200] if ctx else None}
 
-    with ThreadPoolExecutor(THREADS) as ex:
-        for i, res in enumerate(ex.map(one, asked), 1):
-            out.append(res)
-            if i % 500 == 0 or i == len(asked):
-                progress(i, len(asked))
-    return {"judged": len(out), "asked": len(asked)}, out
+    if tok:                                           # batches through Exposure
+        chunks = [asked[i:i + BATCH] for i in range(0, len(asked), BATCH)]
+        work = lambda ch: [(r, decide(a)) for r, a in zip(ch, ask_many(tok, [item(r) for r in ch]))]
+        threads = 6
+    else:                                             # one string a call, straight to the model
+        chunks = [[r] for r in asked]
+        work = lambda ch: [(ch[0], decide(ask(k, **{"value": item(ch[0])["string"], "context": item(ch[0])["context"]})))]
+        threads = THREADS
+    done = 0
+    with ThreadPoolExecutor(threads) as ex:
+        for res in ex.map(work, chunks):
+            out.extend(res)
+            done += len(res)
+            if done % 512 < len(res) or done == len(asked):
+                progress(done, len(asked))
+    return {"judged": len(out), "asked": len(asked), "via": "exposure" if tok else "direct"}, out

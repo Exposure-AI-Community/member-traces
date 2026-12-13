@@ -26,6 +26,8 @@ Call `status`. If the phase is already past `new` (a previous run), say where it
 
 ## 3. Scan
 
+The scan ends by judging what it found with Exposure's decision model, which needs the person's own Exposure API token on this machine. If `status` has `"token": false`, tell them to make a token on exposureai.org (Members, Dashboard, API tokens) and to run the `login` command from `status` in a terminal of their own, where it asks for the token. They must not paste the token into this chat. Wait until they say it is done, then go on.
+
 Call `scan`, then poll `status` about every 30 seconds until the phase is `scanned` (or `failed`). Between polls, give a one-line progress update from `progress` (done/total and the note) only when it has changed meaningfully. When it is done, show the counts and the queue sizes: numbers only.
 
 ## 4. Judge
