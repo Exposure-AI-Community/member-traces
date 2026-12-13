@@ -60,7 +60,7 @@ def get_status():
         return {"phase": "new", "progress": None, "error": None}
 
 
-_LABEL = {"scan": "Reading your chats", "judge": "Judging names", "apply": "Redacting", "verify": "Checking the copy"}
+_LABEL = {"scan": "Reading your chats", "judge": "Judging names", "apply": "Redacting", "verify": "Checking the copy", "upload": "Uploading"}
 
 
 def _progress(step, done, total):
@@ -561,7 +561,7 @@ def verify():
         for f in forms:
             j = json.dumps(f, ensure_ascii=False)[1:-1]
             for x in {f, j}:
-                if len(x) >= 6 and x not in surr and not any(x in s for s in surr):
+                if len(x) >= 6 and x not in surr:
                     needles[x] = e["id"]
     left, examples = Counter(), {}
     # 1) plain fixed-string search with grep: a different code path from the replacer
@@ -575,6 +575,8 @@ def verify():
             hits = Counter(p.stdout.decode("utf-8", "replace").split("\n"))
             hits.pop("", None)
             for n, c in hits.items():
+                if any(n in s for s in surr):   # a piece of one of our own stand-ins (tested here, on the few hits: for every needle it is quadratic)
+                    continue
                 e = next((x for x in ents if x["id"] == needles.get(n)), None)
                 key = "known %s still present" % (e["kind"] if e else "value")
                 left[key] += c
@@ -906,7 +908,18 @@ def upload(url=None, label=None):
     with tarfile.open(tgz, "w:gz", compresslevel=6) as tar:
         tar.add(OUT, arcname="traces")
     size = os.path.getsize(tgz)
-    with open(tgz, "rb") as fh:
+    class Counted:                               # the file, reporting how much of it has been sent
+        def __init__(self, fh):
+            self.fh, self.sent = fh, 0
+
+        def read(self, n=-1):
+            b = self.fh.read(n)
+            self.sent += len(b)
+            _progress("upload", self.sent if b else size, size)
+            return b
+
+    with open(tgz, "rb") as raw:
+        fh = Counted(raw)
         req = urllib.request.Request(url, data=fh, method="PUT", headers={"Content-Length": str(size), "Content-Type": "application/gzip"})
         with urllib.request.urlopen(req, timeout=3600) as resp:
             code = resp.status
