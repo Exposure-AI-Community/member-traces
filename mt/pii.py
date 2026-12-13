@@ -26,6 +26,9 @@ def public_ip(m) -> bool:
     return not private
 
 
+# cloud identifiers: they name one account's servers and networks
+AWS_RES = re.compile(r"(?<![\w-])(?:sg|i|vpc|subnet|vol|eni|igw|rtb|nat|eipalloc|eipassoc|snap|acl|lt|tgw|pcx|vpce)-[0-9a-f]{8}(?:[0-9a-f]{9})?(?![\w-])")
+AWS_ACCOUNT = re.compile(r"arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:(\d{12})(?!\d)|(?<![\w.])(\d{12})\.dkr\.ecr\.")
 WA_JID = re.compile(r"(?<!\d)(\d{10,15})@(?:s\.whatsapp\.net|c\.us)")
 TCKN = re.compile(r"(?<![\w.\-])[1-9]\d{10}(?!\w|[.\-]\w)")
 TCKN_CTX = re.compile(r"(?i)t\.?c\.?\s*(?:kimlik|no)|kimlik|tckn|national id|identity number")
@@ -38,7 +41,7 @@ def tckn_ok(t: str) -> bool:
 
 
 def find(text: str):
-    """Yield (kind, value, sure). kind in email / phone / ip / tckn / iban."""
+    """Yield (kind, value, sure). kind in email / phone / ip / cloud id / tckn / iban."""
     if "@" in text:
         for m in EMAIL.finditer(text):
             local, dom, tld = m.group(1), m.group(2), m.group(3).lower()
@@ -53,6 +56,12 @@ def find(text: str):
             yield "phone", m.group(1), True
     if len(text) < 10 or not any(c.isdigit() for c in text[:20000]) and len(text) < 20000:
         return
+    if "-" in text:
+        for m in AWS_RES.finditer(text):
+            yield "cloud id", m.group(0), True
+    if "aws" in text or ".dkr.ecr." in text:
+        for m in AWS_ACCOUNT.finditer(text):
+            yield "cloud id", m.group(1) or m.group(2), True
     if "." in text:
         for m in IPV4.finditer(text):
             if public_ip(m):
