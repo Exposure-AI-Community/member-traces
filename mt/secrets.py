@@ -31,9 +31,9 @@ SAFE_CHARS = re.compile(r"^[A-Za-z0-9_\-+/=.~!@#%^&*:]+$")
 
 # (rule name, regex, group holding the secret). Formats that are unambiguous on their own.
 FORMATS = [
-    ("anthropic", r"sk-ant-[a-z]+\d*-[A-Za-z0-9_\-]{20,}", 0),
-    ("openai", r"sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{32,}", 0),
-    ("openrouter", r"sk-or-v1-[a-f0-9]{32,}", 0),
+    ("anthropic", r"(?<![A-Za-z0-9])sk-ant-[a-z]+\d*-[A-Za-z0-9_\-]{20,}", 0),
+    ("openai", r"(?<![A-Za-z0-9])sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{32,}", 0),
+    ("openrouter", r"(?<![A-Za-z0-9])sk-or-v1-[a-f0-9]{32,}", 0),
     ("github", r"(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{36,}", 0),
     ("github-pat", r"github_pat_[A-Za-z0-9_]{40,}", 0),
     ("aws-key-id", r"(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])", 0),
@@ -97,6 +97,8 @@ def find_in_text(text: str):
         for name, rx, g in FORMATS:
             for m in rx.finditer(text):
                 v = m.group(g)
+                if name == "openai" and not re.search(r"\d", v):      # risk-and-finding-community-...: a URL slug, not a key
+                    continue
                 if name == "url-password":
                     v = urllib.parse.unquote(v)
                     if not plausible(v, False):
@@ -120,6 +122,8 @@ def unknown_tokens(text: str):
         if re.fullmatch(r"[0-9a-f\-]+", lo) or t.startswith(("toolu_", "msg_", "req_", "srvtoolu_", "call_", "chatcmpl", "resp_", "sha256", "sha512", "sha1-")):
             continue
         if t.count("/") >= 2 or t.count("-") >= 3 or t.count("_") >= 3 or not re.search(r"\d", t) or not re.search(r"[a-z]", t) or not re.search(r"[A-Z]", t):
+            continue
+        if re.search(r"[a-z]{9,}", t):               # 1920px-Harvard_University_logo: words, not a random token
             continue
         if entropy(t) >= 4.0 and not _b64_text(t):
             yield t, m.start(), m.end()
