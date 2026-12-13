@@ -12,6 +12,20 @@ EXAMPLE_DOMAINS = ("example.com", "example.org", "example.net", "test.com", "loc
 EMAIL = re.compile(r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9][A-Za-z0-9._%+\-]{0,63})@([A-Za-z0-9\-]{1,63}(?:\.[A-Za-z0-9\-]{1,63}){0,3})\.([A-Za-z]{2,10})(?![A-Za-z0-9\-])")
 PHONE_TR = re.compile(r"(?<![\w.+\-])(\+90|0090|0)?([ (]{0,2})5\d{2}([ )\-]{0,2})\d{3}([ \-]?)\d{2}([ \-]?)\d{2}(?!\w|[.\-]\w)")
 PHONE_INTL = re.compile(r"(?<![\w.+\-])\+\d{1,3}[ \-]?\(?\d{2,4}\)?(?:[ \-]?\d{2,4}){2,4}(?!\w|[.\-]\w)")
+# an address on the public internet: a server of theirs, or their home line
+IPV4 = re.compile(r"(?<![\w.])(?<![A-Za-z]/)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w]|\.\d)")
+_IP_KNOWN = {"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9"}
+
+
+def public_ip(m) -> bool:
+    o = [int(x) for x in m.groups()]
+    a, b = o[0], o[1]
+    if max(o) > 255 or max(o) < 10 or o[1:] == [0, 0, 0] or m.group(0) in _IP_KNOWN or any(len(x) > 1 and x[0] == "0" for x in m.groups()):
+        return False                             # 1.2.3.4 and 120.0.0.0 are version numbers far more often than addresses
+    private = a in (0, 10, 127) or a >= 224 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254) or (a == 100 and 64 <= b <= 127)
+    return not private
+
+
 WA_JID = re.compile(r"(?<!\d)(\d{10,15})@(?:s\.whatsapp\.net|c\.us)")
 TCKN = re.compile(r"(?<![\w.\-])[1-9]\d{10}(?!\w|[.\-]\w)")
 TCKN_CTX = re.compile(r"(?i)t\.?c\.?\s*(?:kimlik|no)|kimlik|tckn|national id|identity number")
@@ -24,7 +38,7 @@ def tckn_ok(t: str) -> bool:
 
 
 def find(text: str):
-    """Yield (kind, value, sure). kind in email / phone / tckn / iban."""
+    """Yield (kind, value, sure). kind in email / phone / ip / tckn / iban."""
     if "@" in text:
         for m in EMAIL.finditer(text):
             local, dom, tld = m.group(1), m.group(2), m.group(3).lower()
@@ -39,6 +53,10 @@ def find(text: str):
             yield "phone", m.group(1), True
     if len(text) < 10 or not any(c.isdigit() for c in text[:20000]) and len(text) < 20000:
         return
+    if "." in text:
+        for m in IPV4.finditer(text):
+            if public_ip(m):
+                yield "ip", m.group(0), True
     for m in PHONE_TR.finditer(text):
         marked = bool(m.group(1)) or any(m.group(i) for i in (3, 4, 5))
         yield "phone", m.group(0).strip(" ("), marked
