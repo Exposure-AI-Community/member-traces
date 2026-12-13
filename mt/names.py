@@ -734,6 +734,9 @@ class NameMatcher:
             cls = self.entries[idx][4]
             ws = m.group("ws")
             if ws and _suffix_ok(cls, fold(ws), softened):
+                whole = (stem + ws).lower()
+                if whole in _wordsets()[0] or whole in _wordsets()[1]:
+                    return None                  # tim + e is the word "time", not Tim'e
                 return idx, m.start("w"), m.end("w"), ws, softened
             if not ws and not softened:
                 return idx, m.start("w"), m.end("w"), m.group("wa") or "", False
