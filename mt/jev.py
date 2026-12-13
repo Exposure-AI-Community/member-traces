@@ -36,6 +36,8 @@ QUESTION = {"kind": {
     }}}
 
 
+from .secrets import plausible
+
 API = (os.environ.get("MT_API") or "https://exposureai.org").rstrip("/")
 BATCH = 64
 
@@ -135,8 +137,9 @@ def judge(L, lit, progress=lambda done, total: None):
     rows = [dict(r) for r in L.db.execute("SELECT id, hint, value, contexts FROM candidate WHERE verdict IS NULL")]
     out, asked = [], [r for r in rows if r["hint"] in ("name", "phrase")]
     for r in rows:
-        if r["hint"] not in ("name", "phrase"):      # credential- or ID-shaped: never sent anywhere, always replaced
-            out.append((r, "secret" if r["hint"] == "secret" else "other_pii"))
+        if r["hint"] not in ("name", "phrase"):      # credential- or ID-shaped: never sent anywhere
+            # replaced when it looks like a credential; "token requirement", "key: generation" are words, kept
+            out.append((r, ("secret" if plausible(r["value"], True) else "not_sensitive") if r["hint"] == "secret" else "other_pii"))
     if asked and not (tok or k):
         return {"judged": 0, "reason": "no token: run  login  first"}, []
 

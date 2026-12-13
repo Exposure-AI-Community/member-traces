@@ -29,9 +29,12 @@ def find(text: str):
         for m in EMAIL.finditer(text):
             local, dom, tld = m.group(1), m.group(2), m.group(3).lower()
             full = (dom + "." + tld).lower()
-            if tld not in TLDS or local.lower() in ROLE or full.endswith(EXAMPLE_DOMAINS) or local[-1] in "._-":
+            whole = m.group(0)
+            if m.start() and text[m.start() - 1] == "\\" and local[0] in "ntr":     # escaped text: \n@torch.no_grad, \njohn@x.com
+                local, whole = local[1:], whole[1:]
+            if not local or tld not in TLDS or local.lower() in ROLE or full.endswith(EXAMPLE_DOMAINS) or local[-1] in "._-":
                 continue
-            yield "email", m.group(0), True
+            yield "email", whole, True
         for m in WA_JID.finditer(text):
             yield "phone", m.group(1), True
     if len(text) < 10 or not any(c.isdigit() for c in text[:20000]) and len(text) < 20000:

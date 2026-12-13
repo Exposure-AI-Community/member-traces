@@ -574,6 +574,15 @@ def verify():
             p = subprocess.run(["grep", "-rFoh", "-f", nf, OUT], capture_output=True)
             hits = Counter(p.stdout.decode("utf-8", "replace").split("\n"))
             hits.pop("", None)
+            if hits:
+                # grep sees the raw file: "\n01J..." there is a line break then an ID, and 307 inside 0.01507307 is
+                # not the ID 307. Count the hits again as whole values: no escape before, no digit run around.
+                def whole(n):
+                    return ("(?<![0-9])" if n[0].isdigit() else "(?<!\\\\)" if n[0] in "ntrbfu" else "") + re.escape(n) + ("(?![0-9])" if n[-1].isdigit() else "")
+                p = subprocess.run(["grep", "-rhoP", "|".join(whole(n) for n in hits), OUT], capture_output=True)
+                if p.returncode < 2:
+                    hits = Counter(p.stdout.decode("utf-8", "replace").split("\n"))
+                    hits.pop("", None)
             for n, c in hits.items():
                 if any(n in s for s in surr):   # a piece of one of our own stand-ins (tested here, on the few hits: for every needle it is quadratic)
                     continue
