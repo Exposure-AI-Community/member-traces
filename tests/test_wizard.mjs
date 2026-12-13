@@ -195,7 +195,7 @@ esac
     MT_API: `http://127.0.0.1:${connect.address().port}`, MT_LOGIN_WAIT: '20', NO_COLOR: '1',
   };
   try {
-    const first = await runWizard([], env);
+    const first = await runWizard(['add', '--install-only'], env);
     if (process.env.MT_SHOW_SCREEN) console.log(first.out);
     assert.equal(first.code, 0, first.out);
     assert.match(first.out, /The Exposure Traces MCP is ready in 7 coding agents/);
@@ -210,7 +210,7 @@ esac
     assert.deepEqual(JSON.parse(read(path.join(home, '.cursor', 'mcp.json'))).mcpServers[NAME].args, [path.join(mt, 'app', 'server.py')]);
     assert.match(read(path.join(bin, 'claude.log')), /plugin marketplace add Exposure-AI-Community\/member-traces\nplugin install member-traces@exposure-ai/);
 
-    const second = await runWizard(['add'], env);
+    const second = await runWizard(['add', '--install-only'], env);
     if (process.env.MT_SHOW_SCREEN) console.log(second.out);
     assert.equal(second.code, 0, second.out);
     assert.equal(second.out.match(/Already installed/g).length, 7);

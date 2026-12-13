@@ -227,10 +227,10 @@ async function signIn() {
 
 // ---------------------------------------------------------------- commands
 
-async function add() {
+async function add(installOnly) {
   await banner('Install wizard').intro(900);
   head.stop();                                  // installing blocks the terminal; the star turns again while we wait for the browser
-  say(bold(yellow('Step 1 of 2')) + ' · Coding agents');
+  say(bold(yellow('Step 1 of 3')) + ' · Coding agents');
   const python = needPython();
   copyApp();
   const failed = [];
@@ -253,7 +253,7 @@ async function add() {
   for (const a of failed) say(`\n  To add it to ${a.name} by hand, put this in ${a.snippet().replace(/\n/g, '\n    ')}`);
 
   say();
-  say(bold(yellow('Step 2 of 2')) + ' · Sign in (opens your browser)');
+  say(bold(yellow('Step 2 of 3')) + ' · Sign in (opens your browser)');
   head.spin();
   let signed = fs.existsSync(tokenFile());
   if (signed) say(`  ${green('✓')} Already signed in`);
@@ -262,11 +262,17 @@ async function add() {
     say(signed ? `  ${green('✓')} Signed in` : `  ${yellow('!')} Not signed in yet. Run: ${NPX} login`);
   }
 
-  say();
-  if (n) say(`Open one and try a prompt like:\n  ▸ Donate my coding-agent traces to Exposure`);
-  say(`${n ? 'Or' : 'To'} donate from a terminal, run: ${NPX} run`);
-  say(`To remove it, run: ${NPX} remove`);
   head.stop();
+  say();
+  let code = 0;
+  if (signed && !installOnly) {                 // no more questions: installing it is asking to donate
+    say(bold(yellow('Step 3 of 3')) + ' · Donate: anonymized here, then uploaded');
+    code = await run();
+  } else {
+    say(`To donate once you are signed in, run: ${NPX} run`);
+  }
+  say(dim(`\nTo remove it, run: ${NPX} remove`));
+  return code;
 }
 
 function remove(all) {
@@ -295,24 +301,85 @@ async function login() {
   return ok ? 0 : 1;
 }
 
-function run(rest) {
+// How much of the whole job each step is, by time measured on 12,000 chats.
+const STEPS = [['scan', 'Reading your chats', 0.25], ['judge', 'Judging names', 0.25], ['apply', 'Redacting', 0.25], ['verify', 'Checking the copy', 0.15], ['upload', 'Uploading', 0.10]];
+const GRAD = [[8, 55, 216], [106, 47, 208], [196, 55, 154], [234, 95, 85]];     // the star's colours
+
+/** The bar for `frac` of the job done, `width` cells wide, in the star's gradient. */
+export function bar(frac, width, colored = color) {
+  const full = Math.round(Math.max(0, Math.min(1, frac)) * width);
+  let s = '';
+  for (let i = 0; i < width; i++) {
+    if (!colored) { s += i < full ? '█' : '░'; continue; }
+    const t = (i / Math.max(1, width - 1)) * (GRAD.length - 1), k = Math.min(GRAD.length - 2, Math.floor(t));
+    const c = GRAD[k].map((v, j) => Math.round(v + (GRAD[k + 1][j] - v) * (t - k)));
+    s += i < full ? `\x1b[38;2;${c.join(';')}m█` : '\x1b[38;2;60;60;70m░';
+  }
+  return colored ? s + '\x1b[0m' : s;
+}
+
+/** Anonymize and upload, all on this screen: one bar that fills step by step. */
+async function run() {
   const python = needPython();
   const cli = [appDir(), PKG_ROOT].map((d) => path.join(d, 'cli.py')).find((p) => fs.existsSync(p));
-  const r = spawnSync(python[0], [...python.slice(1), cli, 'donate', ...rest], { stdio: 'inherit' });
-  return r.status ?? 1;
+  const live = !!process.stdout.isTTY, n = (v) => Number(v).toLocaleString('en-US');
+  let at = 0, last = '', result = null, uploaded = null, errText = '';
+  const show = (step, done, total) => {
+    const i = STEPS.findIndex((x) => x[0] === step);
+    if (i < 0) return;
+    const before = STEPS.slice(0, i).reduce((a, x) => a + x[2], 0);
+    at = Math.max(at, before + STEPS[i][2] * (total ? done / total : 1));
+    const count = step === 'upload' ? `${(done / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB` : `${n(done)} / ${n(total)}`;
+    const text = `  ${bar(at, 32)} ${String(Math.floor(at * 100)).padStart(3)}%  ${STEPS[i][1]} ${dim(count)}`;
+    if (live) process.stdout.write(`\r${text}\x1b[K`);
+    else if (STEPS[i][1] !== last) say(`  ${STEPS[i][1]} ...`);
+    last = STEPS[i][1];
+  };
+  head?.spin();
+  if (live) process.stdout.write('\x1b[?25l');          // no cursor on the bar
+  const child = spawn(python[0], [...python.slice(1), cli, 'donate', '--wizard'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  child.stderr.on('data', (d) => { errText = (errText + d).slice(-2000); });
+  let buf = '';
+  child.stdout.on('data', (d) => {
+    buf += d;
+    const lines = buf.split('\n');
+    buf = lines.pop();
+    for (const l of lines) {
+      const m = /^progress (\w+) (\d+)\/(\d+)/.exec(l);
+      if (m) show(m[1], +m[2], +m[3]);
+      else if (l.startsWith('result ')) result = JSON.parse(l.slice(7));
+      else if (l.startsWith('uploaded ')) uploaded = JSON.parse(l.slice(9));
+      else if (!result && l.trim()) errText = (errText + l + '\n').slice(-2000);   // "Sign in first" and the like
+    }
+  });
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  if (live) process.stdout.write('\x1b[?25h');
+  head?.stop();
+  if (live && last) process.stdout.write(`\r  ${bar(uploaded?.uploaded ? 1 : at, 32)} ${String(Math.floor((uploaded?.uploaded ? 1 : at) * 100)).padStart(3)}%\x1b[K\n`);
+  if (!result) { say(red(`  It stopped before the end.\n${errText.trim().split('\n').slice(-6).join('\n')}`)); return code || 1; }
+  say();
+  say(`  Replaced with [redacted]: ${n(result.secrets)} secrets, ${n(result.emails)} emails, ${n(result.phones)} phone numbers, ${n(result.names)} names`);
+  say(dim(`  Anonymized copy  ${result.out}  (${n(result.chats)} chats)`));
+  say(dim(`  Report           ${result.report}`));
+  if (result.rotate.length) say(yellow(`  Rotate these keys, they appeared in your chats: ${result.rotate.join(', ')}`));
+  if (!result.ok) { say(red(`  The check did not pass (${result.leftovers} left). Nothing was uploaded.`)); return 1; }
+  if (uploaded?.uploaded) { say(`\n  ${green('✓')} ${bold(`Uploaded ${n(result.chats)} chats`)} (${(uploaded.bytes / 1e6).toFixed(1)} MB). Thank you.`); return 0; }
+  say(red(`  Upload failed: ${uploaded?.reason || errText.trim().split('\n').pop() || 'no answer'}`));
+  return 1;
 }
 
 async function main(argv) {
   const [cmd = 'add', ...rest] = argv;
-  if (cmd === 'add') { await add(); return 0; }
+  if (cmd === 'add') return add(rest.includes('--install-only'));
   if (cmd === 'remove') return remove(rest.includes('--all'));
   if (cmd === 'login') return login();
-  if (cmd === 'run') return run(rest);
+  if (cmd === 'run') { banner('Donate your chats'); return run(); }
   const help = cmd === '--help' || cmd === '-h' || cmd === 'help';
-  say(`Exposure Traces v${PKG.version}\n\n  ${NPX}               install in your coding agents and sign in\n  ${NPX} login         sign in again\n  ${NPX} run           anonymize and donate from this terminal\n  ${NPX} remove        undo the installs (--all: also the token and the tool's copy)`);
+  say(`Exposure Traces v${PKG.version}\n\n  ${NPX}               install, sign in, anonymize and donate (add --install-only: stop before donating)\n  ${NPX} login         sign in again\n  ${NPX} run           anonymize and donate from this terminal\n  ${NPX} remove        undo the installs (--all: also the token and the tool's copy)`);
   return help ? 0 : 2;
 }
 
+process.on('exit', () => { if (process.stdout.isTTY) process.stdout.write('\x1b[?25h'); });
 const direct = (() => { try { return fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); } catch { return false; } })();
 if (direct) {
   main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { say(red(`Error: ${e.message}`)); process.exit(1); });

@@ -27,6 +27,7 @@ def main(argv):
             if not jev.available():
                 print("Sign in first:  python3 %s login" % sys.argv[0])
                 return 1
+            wizard = "--wizard" in argv         # the wizard draws the screen: it gets progress lines and one result line
             c = engine.scan()
             a = engine.apply()
             v = engine.verify()
@@ -34,6 +35,14 @@ def main(argv):
             found = c.get("entities") or {}
             j = c.get("judge") or {}
             people = (j.get("verdicts") or {}).get("person", 0)
+            if wizard:
+                print("result " + json.dumps({"ok": v["ok"], "leftovers": v["leftovers"], "chats": a.get("files", 0), "secrets": found.get("secret", 0), "emails": found.get("email", 0),
+                                              "phones": found.get("phone", 0), "names": people, "out": rep["out_dir"], "report": rep["html"], "rotate": [r["name"] for r in rep["rotate"][:12]]}), flush=True)
+                if not v["ok"]:
+                    return 1
+                up = api.upload(None, None)
+                print("uploaded " + json.dumps(up), flush=True)
+                return 0 if up.get("uploaded") else 1
             print("\n  Found and replaced with [redacted]:")
             print("    %s secrets, %s emails, %s phone numbers, %s names" % tuple("{:,}".format(n) for n in (found.get("secret", 0), found.get("email", 0), found.get("phone", 0), people)))
             print("  Anonymized copy   %s  (%s chats)" % (rep["out_dir"], "{:,}".format(a.get("files", 0))))
@@ -43,7 +52,7 @@ def main(argv):
                 return 1
             if rep["rotate"]:
                 print("  Rotate these keys, they appeared in your chats: " + ", ".join(r["name"] for r in rep["rotate"][:12]))
-            if "--yes" not in argv and input("\n  Verification passed. Upload the anonymized copy to Exposure? [y/N] ").strip().lower() != "y":
+            if "--yes" not in argv and input("\n  Verification passed. Upload the anonymized copy to Exposure? [Y/n] ").strip().lower() not in ("", "y", "yes"):
                 print("  Nothing was sent.")
                 return 0
             up = api.upload(None, None)
@@ -64,7 +73,7 @@ def main(argv):
             opt = dict(zip(rest[0::2], rest[1::2]))
             rep = api.report()
             print("Anonymized copy: %s\nReport: %s\nTo: %s" % (rep["out_dir"], rep["html"], (opt.get("--url") or "the address in MT_UPLOAD_URL").split("?")[0]))
-            if not yes and input("Upload it? [y/N] ").strip().lower() != "y":
+            if not yes and input("Upload it? [Y/n] ").strip().lower() not in ("", "y", "yes"):
                 print("Nothing was sent.")
                 return 0
             out = api.upload(opt.get("--url"), opt.get("--label"))

@@ -32,8 +32,8 @@ Needs Python 3.9+ and Node 18+. No other dependencies.
 ## Commands
 
 ```
-npx -y github:Exposure-AI-Community/member-traces           install and sign in
-npx -y github:Exposure-AI-Community/member-traces run       anonymize and donate from this terminal
+npx -y github:Exposure-AI-Community/member-traces           install, sign in, anonymize and donate
+npx -y github:Exposure-AI-Community/member-traces run       donate again later
 npx -y github:Exposure-AI-Community/member-traces login     sign in again
 npx -y github:Exposure-AI-Community/member-traces remove    undo the installs (--all: also the token)
 ```
