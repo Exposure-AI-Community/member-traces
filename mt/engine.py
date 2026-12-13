@@ -60,7 +60,23 @@ def get_status():
 
 
 def _workers():
-    return max(1, min(12, (os.cpu_count() or 2) - 1))
+    """Worker processes: most cores, but never more than the free memory carries (about 1.5 GB each),
+    and at low priority. A run with 12 workers on a 15 GB laptop got the person's browser killed."""
+    n = max(1, min(12, (os.cpu_count() or 2) - 2))
+    try:
+        with open("/proc/meminfo") as fh:
+            free_gb = next(int(line.split()[1]) for line in fh if line.startswith("MemAvailable")) / 1e6
+        n = max(1, min(n, int(free_gb / 1.5)))
+    except (OSError, StopIteration, ValueError):
+        n = min(n, 4)                            # no reading (macOS, Windows): stay small
+    return n
+
+
+def _polite():
+    try:
+        os.nice(10)
+    except (OSError, AttributeError):
+        pass
 
 
 def mask(v: str) -> str:
@@ -201,7 +217,7 @@ def scan():
     srcs = _sources()
     sure, cand, human, cwds, stats = {}, {}, {}, set(), Counter()
     errors = []
-    with Pool(_workers()) as pool:
+    with Pool(_workers(), initializer=_polite) as pool:
         for i, res in enumerate(pool.imap_unordered(_scan_source, srcs, chunksize=2), 1):
             stats["skipped"] += res.get("skipped", 0)
             stats["records"] += res.get("records", 0)
@@ -317,6 +333,7 @@ def _snapshot(L):
 
 def _init(snap_path):
     global _LIT, _NAMES
+    _polite()
     snap = json.load(open(snap_path))
     _LIT = Literals(snap["literals"])
     _NAMES = N.compile_names(snap["people"]) if (N is not None and snap["people"]) else None
@@ -326,7 +343,7 @@ def _init(snap_path):
 def _fix(s):
     if len(s) < 4:
         return s
-    if len(s) >= 48:
+    if 48 <= len(s) <= 4096:
         got = _MEMO.get(s)
         if got is not None:
             return got
@@ -341,7 +358,7 @@ def _fix(s):
                 break
         if n:
             out = _MARK.sub(lambda m: hold[int(m.group(1))], out)
-    if len(s) >= 48 and len(_MEMO) < 200_000:
+    if 48 <= len(s) <= 4096 and len(_MEMO) < 50_000:      # bounded: at most about 400 MB of remembered strings per worker
         _MEMO[s] = out
     return out
 
@@ -450,6 +467,7 @@ _CLEARED, _ORIG = set(), set()   # judged not sensitive / every value the scan s
 
 def _init_verify(snap_path):
     global _SURR, _NAMES
+    _polite()
     snap = json.load(open(snap_path))
     _SURR = set(snap["surrogates"])
     global _CLEARED, _ORIG

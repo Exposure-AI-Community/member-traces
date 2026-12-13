@@ -374,9 +374,9 @@ def _occurrences(text, toks):
     """(start, end, token) of every whole-token occurrence (not inside a longer letter run).
     Few tokens: one C-speed str.find pass each. Many: one tokenizer pass with set lookups."""
     if len(toks) > 24:
-        rx = re.compile("(?<![%s])(?:%s)(?![%s])"
-                        % (_LETTER, _trie_regex(toks, literal=True), _LETTER))
-        return [(m.start(), m.end(), m.group()) for m in rx.finditer(text)]
+        # toks are whole _TOKEN_RE tokens of this text, so one tokenizer pass finds them all.
+        # (Compiling a regex of them per string was 2/3 of the redaction time on real sessions.)
+        return [(m.start(), m.end(), m.group()) for m in _TOKEN_RE.finditer(text) if m.group() in toks]
     find = text.find
     n = len(text)
     out = []

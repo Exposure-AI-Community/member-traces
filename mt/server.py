@@ -18,7 +18,7 @@ import sys
 import threading
 
 SERVER_NAME = "member-traces"
-SERVER_VERSION = "0.2.1"
+SERVER_VERSION = "0.2.2"
 SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
 # Claude Code warns above 10,000 tokens of MCP output and cuts at 25,000 by default
