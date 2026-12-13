@@ -213,3 +213,6 @@ youtube
 zed
 zig
 zoom
+teacher
+newlin
+asan

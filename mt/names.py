@@ -565,6 +565,9 @@ _CALENDAR = {fold(w) for w in ("may march april june august january february jul
                                 "pazartesi salı çarşamba perşembe cuma cumartesi pazar").split()}
 
 
+_GLUED_TITLES = {fold(w) for w in ("bey", "hanım", "abi", "abla", "hoca", "hocam", "usta")}
+
+
 class NameMatcher:
     def __init__(self, entries):
         self.entries = []
@@ -734,6 +737,9 @@ class NameMatcher:
             cls = self.entries[idx][4]
             ws = m.group("ws")
             if ws and _suffix_ok(cls, fold(ws), softened):
+                base = fold(self.entries[idx][1][-1])
+                if stem[:1].islower() and base not in (_lists()["given"] if softened else _name_keys()[2]):
+                    return None                  # maxim+um, serd+e: a lowercase word takes a suffix as a name only when it is a Turkish list name (ahmedin)
                 whole = (stem + ws).lower()
                 if whole in _wordsets()[0] or whole in _wordsets()[1]:
                     return None                  # tim + e is the word "time", not Tim'e
@@ -761,6 +767,16 @@ class NameMatcher:
         idx = (self._m if g == "m" else self._j).get(_SEP_RE.sub("", fold(m.group(g))))
         if idx is None:
             return None
+        if True:
+            # A name inside an identifier (ahmet_42, userAhmet, elif.yilmaz), never a piece of a longer
+            # word: "result" holds Resul, "berkeley" Berke, "claude-security" the cut-off title "Claude Secur".
+            a, b = m.start(g), m.end(g)
+            left = a == 0 or not text[a - 1].isalpha() or (text[a - 1].islower() and text[a].isupper())
+            right = b == len(text) or not text[b].isalpha() or (text[b].isupper() and text[b - 1].islower())
+            if left and not right and g == "j":      # sezginbey, elifhoca: glued to a form of address
+                right = fold(re.match(r"[^\W\d_]*", text[b:]).group()) in _GLUED_TITLES
+            if not (left and right):
+                return None
         return idx, m.start(g), m.end(g), "", False
 
     def _render(self, idx, surface, softened, ctx_ident):

@@ -14151,3 +14151,8 @@ zorundaydim
 zorundayim
 zorundayiz
 zumrut
+maximum
+minimum
+premium
+newline
+asana
