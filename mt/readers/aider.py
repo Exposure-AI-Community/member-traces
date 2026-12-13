@@ -25,6 +25,7 @@ import os
 import re
 from typing import Iterator, Tuple
 
+from ._shared import project_marks
 from .base import Reader, Source, leaves
 
 NAMES = {".aider.chat.history.md": "chat", ".aider.input.history": "input", ".aider.llm.history": "llm"}
@@ -153,21 +154,8 @@ class AiderReader(Reader):
         home = os.path.abspath(self.home)
         if not os.path.isdir(home):
             return
-        found = []
-        base_depth = home.rstrip(os.sep).count(os.sep)
-        for dirpath, dirnames, filenames in os.walk(home, onerror=lambda e: None, followlinks=False):
-            depth = dirpath.rstrip(os.sep).count(os.sep) - base_depth
-            if depth >= MAX_DEPTH:
-                dirnames[:] = []
-            else:
-                dirnames[:] = sorted(d for d in dirnames
-                                     if not d.startswith(".") and d not in SKIP_DIRS
-                                     and not os.path.islink(os.path.join(dirpath, d)))
-            for f in sorted(filenames):
-                if f in NAMES:
-                    p = os.path.join(dirpath, f)
-                    if os.path.isfile(p) and not os.path.islink(p):
-                        found.append(p)
+        found = [os.path.join(d, f) for d, f in project_marks(home, MAX_DEPTH) if f in NAMES]
+        found = [p for p in found if os.path.isfile(p) and not os.path.islink(p)]
         for p in found:
             yield Source(self.name, os.path.relpath(p, home).replace(os.sep, "/"), p)
 

@@ -10,6 +10,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from functools import lru_cache
 from typing import Iterator, List, Optional, Tuple
 
 
@@ -23,6 +24,33 @@ def walk(v, kind: str = "other") -> Iterator[Tuple[str, str]]:
         for k, x in v.items():
             yield "other", k
             yield from walk(x, kind)
+
+
+_WALK_SKIP = {"node_modules", "venv", "site-packages", "__pycache__", "target", "vendor", "Library", "AppData"}
+
+
+@lru_cache(maxsize=4)
+def project_marks(home: str, depth: int = 6):
+    """One walk of the home folder for the agents that keep history inside each project (Aider, Crush):
+    [(folder, name)] for every entry named `.aider*` or `.crush`. Dot-folders, dependency folders and
+    symlinks are not entered. Cached: every such reader shares the one walk."""
+    out, stack = [], [(os.path.abspath(home), 0)]
+    while stack:
+        d, n = stack.pop()
+        try:
+            entries = sorted(os.scandir(d), key=lambda e: e.name)
+        except OSError:
+            continue
+        for e in entries:
+            if e.name.startswith(".aider") or e.name == ".crush":
+                out.append((d, e.name))
+            elif n < depth and not e.name.startswith(".") and e.name not in _WALK_SKIP:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        stack.append((e.path, n + 1))
+                except OSError:
+                    pass
+    return sorted(out)
 
 
 def maybe_json(v):

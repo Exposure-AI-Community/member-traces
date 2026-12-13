@@ -30,6 +30,7 @@ import json
 import os
 from typing import Iterator, List, Optional, Tuple
 
+from ._shared import project_marks
 from .base import Reader, Source, blob_note, strip_blobs
 from ._shared import sqlite_rows, walk
 
@@ -135,16 +136,9 @@ class CrushReader(Reader):
 
     def _from_walk(self) -> Iterator[str]:
         home = os.path.abspath(self.home)
-        base_depth = home.rstrip(os.sep).count(os.sep)
-        for dirpath, dirnames, _ in os.walk(home, onerror=lambda e: None):
-            depth = dirpath.rstrip(os.sep).count(os.sep) - base_depth
-            if ".crush" in dirnames:
-                yield os.path.join(dirpath, ".crush", "crush.db")
-            if depth >= MAX_DEPTH:
-                dirnames[:] = []
-                continue
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS
-                                 and not os.path.islink(os.path.join(dirpath, d)))
+        for d, name in project_marks(home, MAX_DEPTH):
+            if name == ".crush":
+                yield os.path.join(d, ".crush", "crush.db")
 
     def sources(self) -> Iterator[Source]:
         home = os.path.abspath(self.home)
